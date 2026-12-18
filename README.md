@@ -13,14 +13,14 @@
 <div align="center">
   <a href="https://autoresearcher.github.io"><img src="https://img.shields.io/badge/Project-Page-blue?style=for-the-badge&color=FFE165&logo=homepage&logoColor=white" alt="Project Page"></a>
   <a href="https://join.slack.com/t/ai-researchergroup/shared_invite/zt-30y5a070k-C0ajQt1zmVczFnfGkIicvA"><img src="https://img.shields.io/badge/Slack-Join%20Us-red?logo=slack&logoColor=white&style=for-the-badge" alt="Join our Slack community"></a>
-  <a href="https://discord.gg/zBNYTk5q2g"><img src="https://img.shields.io/badge/Discord-Join%20Us-purple?logo=discord&logoColor=white&style=for-the-badge" alt="Join our Discord community"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License"></a>
   <br/>
   <a href="https://autoresearcher.github.io/docs"><img src="https://img.shields.io/badge/Documentation-000?logo=googledocs&logoColor=FFE165&style=for-the-badge" alt="Check out the documentation"></a>
   <a href="https://arxiv.org/abs/2505.18705"><img src="https://img.shields.io/badge/Paper%20on%20Arxiv-000?logoColor=FFE165&logo=arxiv&style=for-the-badge" alt="Paper"></a>
   <a href="https://autoresearcher.github.io/leaderboard"><img src="https://img.shields.io/badge/DATASETS-000?logoColor=FFE165&logo=huggingface&style=for-the-badge" alt="Benchmark"></a>
   <br>
-  <a href="./Communication.md"><img src="https://img.shields.io/badge/💬Feishu-Group-07c160?style=for-the-badge&logoColor=white&labelColor=1a1a2e"></a>
-  <a href="./Communication.md"><img src="https://img.shields.io/badge/WeChat-Group-07c160?style=for-the-badge&logo=wechat&logoColor=white&labelColor=1a1a2e"></a>
+  <a href="https://github.com/HKUDS/.github/blob/main/profile/README.md"><img src="https://img.shields.io/badge/💬Feishu-Group-07c160?style=for-the-badge&logoColor=white&labelColor=1a1a2e" alt="Join our Feishu group"></a>
+  <a href="https://github.com/HKUDS/.github/blob/main/profile/README.md"><img src="https://img.shields.io/badge/WeChat-Group-07c160?style=for-the-badge&logo=wechat&logoColor=white&labelColor=1a1a2e" alt="Join our WeChat group"></a>
   <hr>
 </div>
 
@@ -66,32 +66,26 @@ Welcome to **AI-Researcher**🤗 AI-Researcher introduces a revolutionary breakt
 
 <span id='news'/>
 
-## 🔥 News
+## 📰 News
 
-<div class="scrollable">
-    <ul>
-      <li><strong>[2025. 09]</strong>: &nbsp; 🎯🎯📢📢 Exciting News! We are thrilled to announce that our 🌟AI-Researcher🌟 has been accepted as a Spotlight paper at NeurIPS 2025! 🎉🎉 Thanks to all the team members 🤗 </b>
-      </li>
-      <li><strong>[2025. 05]</strong>: &nbsp;🎉🎉 <b>Major Release! AI-Researcher Comprehensive Upgrade!</b> 🚀
-        <br>We are excited to announce a significant milestone for AI-Researcher:
-        <ul>
-          <li>📄 <b><a href="https://arxiv.org/abs/2505.18705">Academic Paper Release</a></b>: Detailed exposition of our innovative methods and experimental results</li>
-          <li>📊 <b><a href="https://autoresearcher.github.io/leaderboard">Benchmark Suite</a></b>: Comprehensive evaluation framework and datasets</li>
-          <li>🖥️ <b>Web GUI Interface</b>: User-friendly graphical interface making research more convenient</li>
-        </ul>
-        <b>🤝 Join Us!</b> We welcome researchers, developers, and AI enthusiasts to contribute together and advance AI research development. Whether it's code contributions, bug reports, feature suggestions, or documentation improvements, every contribution is valuable!
-        <br>💡 <i>Let's build a smarter AI research assistant together!</i>
-      </li>
-      <li><strong>[2025, Mar 04]</strong>: &nbsp;🎉🎉We've launched <b>AI-Researcher!</b>, The release includes the complete framework, datasets, benchmark construction pipeline, and much more. Stay tuned—there's plenty more to come! 🚀</li>
-    </ul>
-</div>
+- **2026-12-18** 🛠️ **Repository hygiene, CI baseline & license** — Added root MIT LICENSE, GitHub Actions CI (`ruff`, `pytest`, and repo hygiene checks), starter regression tests, `CHANGELOG.md`, issue/PR templates, and cleaned up expired Discord links. [#68](https://github.com/HKUDS/AI-Researcher/issues/68) · [#94](https://github.com/HKUDS/AI-Researcher/issues/94) · [#26](https://github.com/HKUDS/AI-Researcher/issues/26)
+- **2026-11-23** 🔧 **Local startup, Windows checkout & credential cleanup** — Fixed root `.env` loading, Windows-safe template filenames, terminal output encoding, and removed hardcoded credentials from source. [#103](https://github.com/HKUDS/AI-Researcher/pull/103) · [#85](https://github.com/HKUDS/AI-Researcher/issues/85) · [#87](https://github.com/HKUDS/AI-Researcher/issues/87)
+
+<details>
+<summary>Earlier news</summary>
+
+- **2025-09** 🎯 **NeurIPS 2025 Spotlight** — AI-Researcher was accepted as a Spotlight paper at NeurIPS 2025.
+- **2025-05** 🎉 **Major release** — Released the [research paper](https://arxiv.org/abs/2505.18705), [benchmark suite](https://autoresearcher.github.io/leaderboard), and web UI.
+- **2025-03-04** 🚀 **Launch** — Released the AI-Researcher framework, datasets, and benchmark construction pipeline.
+
+</details>
 
 <span id='table-of-contents'/>
 
 ## 📑 Table of Contents
 
 
-* <a href='#news'>🔥 News</a>
+* <a href='#news'>📰 News</a>
 * <a href='#quick-start'>⚡ Quick Start</a>
   * <a href='#installation'>Installation</a>
   * <a href='#api-keys-setup'>API Keys Setup</a>
@@ -1040,8 +1034,8 @@ Comprehensive documentation is on its way 🚀! Stay tuned for updates on our [D
 We aim to build a vibrant community around AI-Researcher and warmly invite everyone to join us. Here's how you can become part of our community:
 
 - [Join our Slack workspace](https://join.slack.com/t/ai-researchergroup/shared_invite/zt-30y5a070k-C0ajQt1zmVczFnfGkIicvA) - Here we talk about research, architecture, and future development.
-- [Join our Discord server](https://discord.gg/ghSnKGkq) - This is a community-run server for general discussion, questions, and feedback. 
-- [Read or post Github Issues](https://github.com/HKUDS/AI-Researcher/issues) - Check out the issues we're working on, or add your own ideas.
+- [Find the HKUDS Feishu and WeChat groups](https://github.com/HKUDS/.github/blob/main/profile/README.md)
+- [Read or post GitHub Issues](https://github.com/HKUDS/AI-Researcher/issues) - Check out the issues we're working on, or add your own ideas.
 
 
 ## Misc

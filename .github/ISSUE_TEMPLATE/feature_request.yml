@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement to AI-Researcher.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Research workflow and problem
+      description: Describe what you are trying to do and where the current workflow falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the improvement and how you would verify that it works.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Include related issues, workarounds, or OS, Python, Docker, and model provider details if relevant.
