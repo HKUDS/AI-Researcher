@@ -48,7 +48,7 @@ def _local_to_docker(local_path: str):
     docker_path: the docker path to convert, like `{docker_workplace}/downloads/xxx`
 
     Examples:
-        _local_to_docker('/Users/tangjiabin/Documents/reasoning/metachain/workplace_gaia_eval/downloads/xxx')
+        _local_to_docker('/workspace/downloads/example.pdf')
     """
     local_workplace = None
     docker_workplace = None
@@ -430,7 +430,7 @@ class BrowserEnv:
                 docker_path: the docker path to convert, like `{docker_workplace}/downloads/xxx`
 
                 Examples:
-                    _local_to_docker('/Users/tangjiabin/Documents/reasoning/metachain/workplace_gaia_eval/downloads/xxx')
+                    _local_to_docker('/workspace/downloads/example.pdf')
                 """
                 local_workplace = None
                 docker_workplace = None

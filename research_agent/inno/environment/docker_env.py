@@ -1,7 +1,9 @@
 import os
 import os.path as osp
 import subprocess
-from research_agent.constant import BASE_IMAGES, AI_USER, GITHUB_AI_TOKEN, GPUS, PLATFORM
+from research_agent.constant import (
+    AI_USER, BASE_IMAGES, COMMAND_TIMEOUT, GITHUB_AI_TOKEN, GPUS, PLATFORM, command_timeout,
+)
 import time
 import socket
 import json
@@ -85,9 +87,10 @@ class DockerEnv:
                 return
         
         # if the container does not exist, create and start a new container
+        platform_cmd = ["--platform", PLATFORM] if PLATFORM else []
         gpu_cmd = ["--gpus", GPUS] if GPUS else []
         docker_command = [
-            "docker", "run", "-d", "--platform", PLATFORM, "--userns=host",] + gpu_cmd + ["--name", self.container_name, 
+            "docker", "run", "-d", "--userns=host"] + platform_cmd + gpu_cmd + ["--name", self.container_name,
             "--user", "root", "-v", f"{self.local_workplace}:{self.docker_workplace}",
             "-w", f"{self.docker_workplace}", "-p", f"{self.communication_port}:8000", 
             "--restart", "unless-stopped", BASE_IMAGES
@@ -118,7 +121,7 @@ class DockerEnv:
                     port_info = check_container_ports(self.container_name)
                     if port_info:
                         self.communication_port = port_info[0]
-                        result = self.run_command('ps aux')
+                        result = self.run_command('ps aux', timeout=2)
                         if "tcp_server.py" in result['result']:
                             return True
                 except Exception as e:
@@ -133,63 +136,60 @@ class DockerEnv:
         if result.returncode != 0:
             raise Exception(f"Failed to stop container: {result.stderr}")
     
-    def run_command(self, command, stream_callback=None):
-        """
-        communicate with docker container and execute command, support stream output
-        
-        Args:
-            command: the command to execute
-            stream_callback: optional callback function, for handling stream output
-                            the function signature should be callback(text: str)
-        
-        Returns:
-            dict: the complete JSON result returned by the docker container
-        """
-        hostname = 'localhost'
-        port = self.communication_port
-        buffer_size = 4096
-        
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.connect((hostname, port))
-            s.sendall(command.encode())
-            
-            partial_line = ""
-            while True:
-                chunk = s.recv(buffer_size)
-                if not chunk:
-                    break
-                    
-                # add new received data to the unfinished data
-                data = partial_line + chunk.decode('utf-8')
-                lines = data.split('\n')
-                
-                # except the last line, process all complete lines
-                for line in lines[:-1]:
-                    if line:
+    def run_command(self, command, stream_callback=None, timeout=None):
+        """Run a command over TCP, optionally streaming text chunks to a callback."""
+        seconds = COMMAND_TIMEOUT if timeout is None else command_timeout(timeout)
+        socket_timeout = seconds + 5
+        deadline = time.monotonic() + socket_timeout
+        output = []
+        payload = command.encode()
+        header = f"# ai-researcher-command {seconds} {len(payload)}\n".encode()
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as conn:
+                conn.settimeout(min(5, socket_timeout))
+                conn.connect(("localhost", self.communication_port))
+                conn.settimeout(socket_timeout)
+                conn.sendall(header + payload)
+                conn.shutdown(socket.SHUT_WR)
+
+                pending = b""
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout
+                    conn.settimeout(remaining)
+                    chunk = conn.recv(4096)
+                    lines = (pending + chunk).split(b"\n")
+                    pending = lines.pop()
+                    if not chunk:
+                        # The legacy standalone server returns one unframed JSON object.
+                        lines.append(pending)
+                    for line in lines:
+                        if not line:
+                            continue
                         try:
                             response = json.loads(line)
-                            if response['type'] == 'chunk':
-                                # process stream output
-                                if stream_callback:
-                                    stream_callback(response['data'])
-                            elif response['type'] == 'final':
-                                # return the final result
-                                return {
-                                    'status': response['status'],
-                                    'result': response['result']
-                                }
-                        except json.JSONDecodeError:
-                            print(f"Invalid JSON: {line}")
-                
-                # save the possibly unfinished last line
-                partial_line = lines[-1]
-                
-        # if the loop ends normally without receiving a final response
-        return {
-            'status': -1,
-            'result': 'Connection closed without final response'
-        }
-    
+                        except ValueError:
+                            continue
+                        if not isinstance(response, dict):
+                            continue
+                        if response.get("type") == "chunk":
+                            text = response["data"]
+                            output.append(text)
+                            if stream_callback:
+                                stream_callback(text)
+                        elif "status" in response and "result" in response:
+                            return {"status": response["status"], "result": response["result"]}
+                    if not chunk:
+                        break
+        except socket.timeout:
+            return {
+                "status": 124,
+                "result": "".join(output) + f"\nCommand connection timed out after waiting up to {socket_timeout:g} seconds (command timeout {seconds:g} seconds).",
+            }
+
+        return {"status": -1, "result": "".join(output) + "\nConnection closed without final response"}
+
 def with_env(env: DockerEnv):
     """将env注入到工具函数中的装饰器"""
     def decorator(func):

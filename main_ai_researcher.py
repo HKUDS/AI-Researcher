@@ -12,6 +12,13 @@ PROJECT_DIR = Path(__file__).resolve().parent
 ENV_FILE = PROJECT_DIR / ".env"
 DEFAULT_CATEGORY = "vq"
 DEFAULT_INSTANCE_ID = "one_layer_vq"
+DETAILED_IDEA_MODE = "Detailed Idea Description"
+REFERENCE_IDEA_MODE = "Reference-Based Ideation"
+PAPER_MODE = "Paper Generation Agent"
+
+
+def normalize_mode(mode):
+    return DETAILED_IDEA_MODE if mode == "Method Design" else mode
 
 
 def init_ai_researcher():
@@ -50,15 +57,18 @@ def _get_env_int(name, default):
 
 
 def main_ai_researcher(input, reference, mode):
-    if global_state.INIT_FLAG:
-        return
+    if not global_state.RUN_LOCK.acquire(blocking=False):
+        raise RuntimeError("Another research run is already in progress.")
 
-    previous_dir = Path.cwd()
-    global_state.INIT_FLAG = True
+    previous_dir = None
+    cache_token = global_state.INTERACTIVE_CACHE.set(False)
+    global_state.INIT_FLAG = global_state.START_FLAG = True
     try:
+        previous_dir = Path.cwd()
+        mode = normalize_mode(mode)
         load_dotenv(ENV_FILE)
         match mode:
-            case "Detailed Idea Description" | "Reference-Based Ideation":
+            case mode if mode in (DETAILED_IDEA_MODE, REFERENCE_IDEA_MODE):
                 args = get_args_research([])
                 args.category = os.getenv("CATEGORY") or DEFAULT_CATEGORY
                 instance_id = os.getenv("INSTANCE_ID") or DEFAULT_INSTANCE_ID
@@ -74,20 +84,27 @@ def main_ai_researcher(input, reference, mode):
                 from research_agent.constant import COMPLETION_MODEL
 
                 args.model = COMPLETION_MODEL
-                if mode == "Detailed Idea Description":
+                if mode == DETAILED_IDEA_MODE:
                     from research_agent import run_infer_plan
 
-                    run_infer_plan.main(args, input, reference)
+                    return run_infer_plan.main(args, input, reference)
                 else:
                     from research_agent import run_infer_idea
 
-                    run_infer_idea.main(args, reference)
-            case "Paper Generation Agent":
+                    return run_infer_idea.main(args, reference)
+            case mode if mode == PAPER_MODE:
                 os.chdir(PROJECT_DIR)
                 from paper_agent import writing
 
                 args = get_args_paper([])
-                asyncio.run(writing.writing(args.research_field, args.instance_id))
+                return asyncio.run(writing.writing(args.research_field, args.instance_id))
+            case _:
+                raise ValueError(f"Unsupported research mode {mode!r}.")
     finally:
-        os.chdir(previous_dir)
-        global_state.INIT_FLAG = False
+        try:
+            if previous_dir is not None:
+                os.chdir(previous_dir)
+        finally:
+            global_state.INTERACTIVE_CACHE.reset(cache_token)
+            global_state.INIT_FLAG = global_state.START_FLAG = False
+            global_state.RUN_LOCK.release()

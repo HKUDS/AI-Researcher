@@ -1,3 +1,4 @@
+import math
 import os
 from dotenv import load_dotenv
 import global_state
@@ -35,7 +36,18 @@ LOG_PATH = os.getenv('LOG_PATH', None)
 LOG_PATH = global_state.LOG_PATH
 EVAL_MODE = str_to_bool(os.getenv('EVAL_MODE', False))
 BASE_IMAGES = os.getenv('BASE_IMAGES', "tjbtech1/airesearcher:v1")
-PLATFORM = os.getenv('PLATFORM', "linux/amd64")
+# The bundled image targets amd64. An empty PLATFORM lets Docker choose.
+PLATFORM = os.getenv("PLATFORM", "linux/amd64")
+
+
+def command_timeout(value):
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Command timeout must be a positive number of seconds.")
+    return seconds
+
+
+COMMAND_TIMEOUT = command_timeout(os.getenv("COMMAND_TIMEOUT", "600"))
 
 COMPLETION_MODEL = os.getenv('COMPLETION_MODEL', "gpt-4o-2024-08-06") # gpt-4o-2024-08-06
 EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL', "text-embedding-3-small")

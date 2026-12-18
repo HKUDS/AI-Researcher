@@ -51,3 +51,16 @@ def test_tracked_text_has_no_hardcoded_credentials():
     assert result.returncode in (0, 1), os.fsdecode(result.stderr)
     matches = os.fsdecode(result.stdout).split("\0")[:-1]
     assert not matches, f"Possible hardcoded credentials in: {matches!r}"
+
+
+def test_tracked_python_has_no_personal_paths():
+    personal_paths = r"/(data2/(tjb)|Users/(tangjiabin)|(root|home)/(tjb))"
+    result = subprocess.run(
+        ["git", "grep", "-I", "-l", "-z", "-E", "-e", personal_paths, "--", "*.py"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode in (0, 1), os.fsdecode(result.stderr)
+    matches = os.fsdecode(result.stdout).split("\0")[:-1]
+    assert not matches, f"Hardcoded personal paths in: {matches!r}"

@@ -68,6 +68,7 @@ Welcome to **AI-Researcher**🤗 AI-Researcher introduces a revolutionary breakt
 
 ## 📰 News
 
+- **2026-12-18** 🔧 **Core reliability fixes** — Preserved Survey Agent notes on empty responses, added command deadlines and trace logs, fixed WebUI runs that stalled, and removed machine-specific paths. [#61](https://github.com/HKUDS/AI-Researcher/issues/61) · [#62](https://github.com/HKUDS/AI-Researcher/issues/62) · [#84](https://github.com/HKUDS/AI-Researcher/issues/84) · [#28](https://github.com/HKUDS/AI-Researcher/issues/28)
 - **2026-12-18** 🛠️ **Repository hygiene, CI baseline & license** — Added root MIT LICENSE, GitHub Actions CI (`ruff`, `pytest`, and repo hygiene checks), starter regression tests, `CHANGELOG.md`, issue/PR templates, and cleaned up expired Discord links. [#68](https://github.com/HKUDS/AI-Researcher/issues/68) · [#94](https://github.com/HKUDS/AI-Researcher/issues/94) · [#26](https://github.com/HKUDS/AI-Researcher/issues/26)
 - **2026-11-23** 🔧 **Local startup, Windows checkout & credential cleanup** — Fixed root `.env` loading, Windows-safe template filenames, terminal output encoding, and removed hardcoded credentials from source. [#103](https://github.com/HKUDS/AI-Researcher/pull/103) · [#85](https://github.com/HKUDS/AI-Researcher/issues/85) · [#87](https://github.com/HKUDS/AI-Researcher/issues/87)
 
@@ -136,6 +137,8 @@ Install [Docker](https://www.docker.com/) before pulling the research agent imag
 docker pull tjbtech1/airesearcher:v1
 ```
 
+To use server-side command deadlines with a previously published image, rebuild it from the Dockerfile and recreate the container. The host enforces its connection deadline with either image.
+
 If Docker Hub is inaccessible, build the image from the repository root using the provided [Dockerfile](./docker/Dockerfile). Keep `BASE_IMAGES=tjbtech1/airesearcher:v1` in `.env` to use the locally tagged image.
 
 ```bash
@@ -155,6 +158,8 @@ Create an environment variable file based on the provided '.env.template' file. 
 DOCKER_WORKPLACE_NAME=workplace_paper
 # base image of the research agent
 BASE_IMAGES=tjbtech1/airesearcher:v1
+# Command execution deadline in seconds
+COMMAND_TIMEOUT=600
 # completion model name, configuration details see: https://docs.litellm.ai/docs/
 COMPLETION_MODEL=openrouter/google/gemini-2.5-pro-preview-05-20
 # cheep model name, configuration details see: https://docs.litellm.ai/docs/

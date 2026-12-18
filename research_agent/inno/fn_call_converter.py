@@ -13,6 +13,8 @@ from typing import Iterable
 
 from litellm import ChatCompletionToolParam
 
+from research_agent.response_utils import parse_json_object
+
 class FunctionCallConversionError(Exception):
     """Exception raised when FunctionCallingConverter failed to convert a non-function call message to a function call message.
 
@@ -259,12 +261,9 @@ def convert_tool_call_to_string(tool_call: dict) -> str:
         raise FunctionCallConversionError("Tool call type must be 'function'.")
 
     ret = f"<function={tool_call['function']['name']}>\n"
-    try:
-        args = json.loads(tool_call['function']['arguments'])
-    except json.JSONDecodeError as e:
-        raise FunctionCallConversionError(
-            f"Failed to parse arguments as JSON. Arguments: {tool_call['function']['arguments']}"
-        ) from e
+    args = parse_json_object(tool_call['function'].get('arguments'), context="Tool call conversion")
+    if args is None:
+        raise FunctionCallConversionError("Tool arguments must be a JSON object.")
     for param_name, param_value in args.items():
         is_multiline = isinstance(param_value, str) and '\n' in param_value
         ret += f'<parameter={param_name}>'
@@ -334,7 +333,7 @@ def convert_fncall_messages_to_non_fncall_messages(
     first_user_message_encountered = False
     for message in messages:
         role = message['role']
-        content = message['content']
+        content = message.get('content') or ''
 
         # 1. SYSTEM MESSAGES
         # append system prompt suffix to content
@@ -435,7 +434,7 @@ def convert_fncall_messages_to_non_fncall_messages(
         # - 3.1 no change if no function call
         # - 3.2 change if function call
         elif role == 'assistant':
-            if 'tool_calls' in message and message['tool_calls'] is not None:
+            if message.get('tool_calls'):
                 if len(message['tool_calls']) != 1:
                     raise FunctionCallConversionError(
                         f'Expected exactly one tool call in the message. More than one tool call is not supported. But got {len(message["tool_calls"])} tool calls. Content: {content}'
@@ -443,9 +442,7 @@ def convert_fncall_messages_to_non_fncall_messages(
                 try:
                     tool_content = convert_tool_call_to_string(message['tool_calls'][0])
                 except FunctionCallConversionError as e:
-                    raise FunctionCallConversionError(
-                        f'Failed to convert tool call to string.\nCurrent tool call: {message["tool_calls"][0]}.\nRaw messages: {json.dumps(messages, indent=2)}'
-                    ) from e
+                    raise FunctionCallConversionError("Failed to convert tool call to text.") from e
                 if isinstance(content, str):
                     content += '\n\n' + tool_content
                     content = content.lstrip()
@@ -588,8 +585,7 @@ def convert_non_fncall_messages_to_fncall_messages(
 
     first_user_message_encountered = False
     for message in messages:
-        role, content = message['role'], message['content']
-        content = content or ''  # handle cases where content is None
+        role, content = message['role'], message.get('content') or ''
         # For system messages, remove the added suffix
         if role == 'system':
             if isinstance(content, str):
@@ -756,7 +752,7 @@ def convert_non_fncall_messages_to_fncall_messages(
                 )
             else:
                 # No function call, keep message as is
-                converted_messages.append(message)
+                converted_messages.append({**message, "content": content})
 
         else:
             raise FunctionCallConversionError(
@@ -815,17 +811,21 @@ def convert_from_multiple_tool_calls_to_single_tool_call_messages(
 def convert_fn_messages_to_non_fn_messages(messages: list[dict]) -> list[dict]:
     """Convert function calling messages back to non-function calling messages."""
     new_messages = []
-    for idx, message in enumerate(messages):
-        if message["role"] == "tool":
-            assert messages[idx-1]["role"] == "assistant" and new_messages[-1]["role"] == "assistant"
-            new_messages[-1]["content"] = messages[idx-1]["content"] + f"""
-I have executed the tool {message["name"]} and the result is {message["content"]}.
-"""
-        elif message["role"] == "assistant":
-            msg_content = message["content"] + f"""
-I want to use the tool named {message["tool_calls"][0]["function"]["name"]}, with the following arguments: {message["tool_calls"][0]["function"]["arguments"]}.
-"""
-            new_messages.append({"role": message["role"], "content": msg_content}.copy())
+    for message in messages:
+        role = message["role"]
+        content = message.get("content") or ""
+        if role == "tool":
+            result = f"\nI have executed the tool {message['name']} and the result is {content}.\n"
+            if new_messages and new_messages[-1]["role"] == "assistant":
+                previous = new_messages[-1]
+                previous["content"] = f"{previous['content']}{result}"
+            else:
+                new_messages.append({"role": "assistant", "content": result})
+        elif role == "assistant":
+            for tool_call in message.get("tool_calls") or []:
+                function = tool_call["function"]
+                content = f"{content}\nI want to use the tool named {function['name']}, with the following arguments: {function.get('arguments')}.\n"
+            new_messages.append({"role": role, "content": content})
         else:
             new_messages.append(message.copy())
     return new_messages

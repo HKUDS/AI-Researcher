@@ -1,7 +1,7 @@
 from datetime import datetime
 from rich.console import Console
 from rich.markup import escape
-import json
+from research_agent.response_utils import parse_json_object
 from typing import List
 from research_agent.constant import DEBUG, DEFAULT_LOG, LOG_PATH
 from pathlib import Path
@@ -16,11 +16,10 @@ class MetaChainLogger:
         with open(self.log_path, 'a') as f:
             f.write(message + '\n')
     def _warp_args(self, args_dict: str):
-        args_dict = json.loads(args_dict)
-        args_str = ''
-        for k, v in args_dict.items():
-            args_str += f"{repr(k)}={repr(v)}, "
-        return args_str[:-2]
+        args = parse_json_object(args_dict, context="Tool call log arguments")
+        if args is None:
+            return "<invalid or empty arguments>"
+        return ", ".join(f"{key}={value!r}" for key, value in args.items())
     def _wrap_title(self, title: str, color: str = None):
         single_len = (BAR_LENGTH - len(title)) // 2
         color_bos = f"[{color}]" if color else ""

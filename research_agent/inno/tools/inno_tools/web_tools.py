@@ -727,8 +727,12 @@ def download_from_pdf_link(env: BrowserEnv, pdf_link: str, save_name: str):
         return f"Error encountered when downloading the pdf file from {pdf_link}\nError: {e}"
 
 if __name__ == "__main__":
+    import os
+    from pathlib import Path
+
+    local_root = os.getenv("LOCAL_ROOT") or str(Path(__file__).resolve().parents[4])
     import json
-    env = BrowserEnv(browsergym_eval_env = None, local_root="/home/tjb/llm/agent/Inno-agent", workplace_name="workplace_paper_eval")
+    env = BrowserEnv(browsergym_eval_env = None, local_root=local_root, workplace_name="workplace_paper_eval")
     # code_env = DockerEnv(DockerConfig(container_name = "gaia_lite_eval", 
     # workplace_name = "workplace_gaia_eval", 
     # communication_port = 12345, 

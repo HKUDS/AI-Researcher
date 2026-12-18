@@ -104,7 +104,6 @@ def compile_latex_project(project_dir, main_tex_file):
         os.chdir(original_dir)
 
 # 使用示例
-# # project_directory = "/data2/tjb/writing_part/paper_agent/tex_project"
 # # main_file = "main.tex"
 # project_directory = "./paper_agent/final_paper"
 # main_file = "iclr2025_conference.tex"

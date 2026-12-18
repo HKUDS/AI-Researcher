@@ -378,7 +378,6 @@ async def experiments_composing(research_field: str, instance_id: str):
     
     composer = ExperimentsComposer(research_field=research_field, structure_iterations=1)#, gpt_model='o1-mini-2024-09-12')
     
-    # proj_dir = f'/data2/tjb_share/{research_field}/{instance_id}/'
     proj_dir = f'./paper_agent/{research_field}/{instance_id}/'
     # target_paper = 'Heterogeneous Graph Contrastive Learning for Recommendation'
     cache_dirs = [d for d in os.listdir(proj_dir) if d.startswith('cache_')]
@@ -387,7 +386,6 @@ async def experiments_composing(research_field: str, instance_id: str):
     agent_dir = os.path.join(proj_dir, cache_dirs[-1], 'agents')
     
     # model_dir = os.path.join(proj_dir, 'workplace/project/model/')
-    # benchmark_path = f'/data2/tjb/Inno-agent/benchmark/final/{research_field}/{instance_id}.json'
     benchmark_path = f'./benchmark/final/{research_field}/{instance_id}.json'
     
     try:

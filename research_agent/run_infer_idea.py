@@ -1,4 +1,5 @@
 import json
+from research_agent.response_utils import response_text, selected_reference_papers
 from research_agent.inno.workflow.flowcache import FlowModule, ToolModule, AgentModule
 from research_agent.inno.tools.inno_tools.paper_search import get_arxiv_paper_meta
 from research_agent.inno.tools.inno_tools.code_search import search_github_repos, search_github_code
@@ -29,34 +30,6 @@ from research_agent.inno.environment.utils import setup_dataset
 # task_level = "task1"
 def warp_source_papers(source_papers):
     return "\n".join([f"Title: {source_paper['reference']}; You can use this paper in the following way: {source_paper['usage']}" for source_paper in source_papers])
-def extract_json_from_output(output_text: str) -> dict:
-    # 计数器方法来找到完整的JSON
-    def find_json_boundaries(text):
-        stack = []
-        start = -1
-        
-        for i, char in enumerate(text):
-            if char == '{':
-                if not stack:  # 第一个开括号
-                    start = i
-                stack.append(char)
-            elif char == '}':
-                stack.pop()
-                if not stack and start != -1:  # 找到匹配的最外层括号
-                    return text[start:i+1]
-        
-        return None
-
-    # 找到JSON文本
-    json_str = find_json_boundaries(output_text)
-    
-    if json_str:
-        try:
-            return json.loads(json_str)
-        except json.JSONDecodeError as e:
-            print(f"JSON解析错误: {e}")
-            return {}
-    return {}
 def get_args(): 
     parser = argparse.ArgumentParser()
     default_instance = Path(__file__).resolve().parents[1] / "benchmark/final/vq/one_layer_vq.json"
@@ -151,9 +124,8 @@ Your task is to choose at least 5 repositories as the reference codebases. Note 
 """
         messages = [{"role": "user", "content": query}]
         prepare_messages, context_variables = await self.prepare_agent(messages, context_variables)
-        prepare_res = prepare_messages[-1]["content"]
-        prepare_dict = extract_json_from_output(prepare_res)
-        paper_list = prepare_dict["reference_papers"]
+        prepare_res = response_text(prepare_messages, agent="Prepare Agent")
+        paper_list = selected_reference_papers(prepare_res, context_variables, metadata["source_papers"])
         download_res = self.download_papaer({"paper_list": paper_list, "local_root": local_root, "workplace_name": workplace_name})
 
         
@@ -175,14 +147,14 @@ Note that the math formula should be as complete as possible.
         messages = [{"role": "user", "content": idea_query}]
         context_variables["notes"] = []
         survey_messages, context_variables = await self.idea_agent(messages, context_variables)
-        survey_res = survey_messages[-1]["content"]
+        survey_res = response_text(survey_messages, agent="Survey Agent", notes=context_variables.get("notes"))
         ideas = [survey_res]
         IDEA_NUM = 5
         for i in range(IDEA_NUM - 1):
             messages.extend(survey_messages)
             messages.append({"role": "user", "content": "please survey again and give me another idea"})
             survey_messages, context_variables = await self.idea_agent(messages, context_variables, iter_times=i+1)
-            survey_res = survey_messages[-1]["content"]
+            survey_res = response_text(survey_messages, agent="Survey Agent", notes=context_variables.get("notes"))
             ideas.append(survey_res)
         # messages.extend(survey_messages)
         messages = [{"role": "user", "content": """\
@@ -192,7 +164,7 @@ You have generated {} innovative ideas for the given task:
 Your task is to analyze multiple existing ideas, select the most novel one, enhance the idea if any key information is missing, finally give me the most novel idea with refined math formula and code implementation. Directly output the selected refined idea report.
 """.format(IDEA_NUM, '\n===================\n==================='.join(ideas))}]
         survey_messages, context_variables = await self.idea_agent(messages, context_variables, iter_times="select")
-        survey_res = survey_messages[-1]["content"]
+        survey_res = response_text(survey_messages, agent="Survey Agent", notes=context_variables.get("notes"))
         # print(survey_res)
 
         code_survey_query = f"""\
@@ -209,7 +181,7 @@ Note that the code implementation should be as complete as possible.
 """
         messages = [{"role": "user", "content": code_survey_query}]
         code_survey_messages, context_variables = await self.code_survey_agent(messages, context_variables)
-        code_survey_res = code_survey_messages[-1]["content"]
+        code_survey_res = response_text(code_survey_messages, agent="Code Survey Agent")
         # print(code_survey_res)
         
         context_variables["model_survey"] = code_survey_res
@@ -233,7 +205,7 @@ Your task is to carefully review the existing resources and understand the task,
 """
         messages = [{"role": "user", "content": plan_query}]
         plan_messages, context_variables = await self.coding_plan_agent(messages, context_variables)
-        plan_res = plan_messages[-1]["content"]
+        plan_res = response_text(plan_messages, agent="Coding Plan Agent")
 
         # write the model based on the model survey notes
         ml_dev_query = f"""\
@@ -354,7 +326,7 @@ Remember:
 """
         messages = [{"role": "user", "content": ml_dev_query}]
         ml_dev_messages, context_variables = await self.ml_agent(messages, context_variables)
-        ml_dev_res = ml_dev_messages[-1]["content"]
+        ml_dev_res = response_text(ml_dev_messages, agent="ML Developer")
 
         query = f"""\
 INPUT:
@@ -382,7 +354,7 @@ Your task is to evaluate the implementation, and give a suggestion about the imp
             "content": query
         }]
         judge_messages, context_variables = await self.judge_agent(input_messages, context_variables)
-        judge_res = judge_messages[-1]["content"]
+        judge_res = response_text(judge_messages, agent="Researcher")
 
         MAX_ITER_TIMES = max_iter_times
         for i in range(MAX_ITER_TIMES):
@@ -418,7 +390,7 @@ Remember:
 """
             judge_messages.append({"role": "user", "content": query})
             judge_messages, context_variables = await self.ml_agent(judge_messages, context_variables, iter_times=i+1)
-            ml_dev_res = judge_messages[-1]["content"]
+            ml_dev_res = response_text(judge_messages, agent="Researcher")
             query = f"""\
 You are given an innovative idea:
 {survey_res}
@@ -432,11 +404,11 @@ Please evaluate the implementation, and give a suggestion about the implementati
 """
             judge_messages.append({"role": "user", "content": query})
             judge_messages, context_variables = await self.judge_agent(judge_messages, context_variables, iter_times=i+1)
-            judge_res = judge_messages[-1]["content"]
-            if '"fully_correct": true' in judge_messages[-1]["content"]:
+            judge_res = response_text(judge_messages, agent="Researcher")
+            if '"fully_correct": true' in judge_res:
                 break   
 
-        # return judge_messages[-1]["content"]
+        # return response_text(judge_messages, agent="Researcher")
         # submit the code to the environment -> get the result
 
 
@@ -458,7 +430,7 @@ After you get the result, you should return the result with your analysis and su
 """
         judge_messages.append({"role": "user", "content": ml_submit_query})
         judge_messages, context_variables = await self.ml_agent(judge_messages, context_variables, iter_times="submit")
-        submit_res = judge_messages[-1]["content"]
+        submit_res = response_text(judge_messages, agent="Researcher")
 
         EXP_ITER_TIMES = 2
         for i in range(EXP_ITER_TIMES):
@@ -482,7 +454,7 @@ DO NOT use the `case_resolved` function before you have carefully and comprehens
 """
             judge_messages.append({"role": "user", "content": exp_planner_query})
             judge_messages, context_variables = await self.exp_analyser(judge_messages, context_variables, iter_times=f"refine_{i+1}")
-            analysis_report = judge_messages[-1]["content"]
+            analysis_report = response_text(judge_messages, agent="Researcher")
 
             analysis_report = context_variables["experiment_report"][-1]["analysis_report"]
             further_plan = context_variables["experiment_report"][-1]["further_plan"]
@@ -504,7 +476,7 @@ Note that you should fully utilize the existing code in the directory `/{workpla
 """
             judge_messages.append({"role": "user", "content": refine_query})
             judge_messages, context_variables = await self.ml_agent(judge_messages, context_variables, iter_times=f"refine_{i+1}")
-            refine_res = judge_messages[-1]["content"]
+            refine_res = response_text(judge_messages, agent="Researcher")
 
         print(refine_res)
         

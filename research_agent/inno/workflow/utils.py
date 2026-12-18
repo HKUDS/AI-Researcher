@@ -2,6 +2,7 @@ from typing import Dict
 import json
 from research_agent.inno.workflow import Graph
 from litellm import completion
+from research_agent.response_utils import parse_json_object
 
 def transfer_fschema_to_dict(fschema: Dict) -> Dict:
     """
@@ -84,9 +85,15 @@ You should complete the workflow graph in the following way:
         }
     }
     response = completion(model='gpt-4o-2024-08-06', messages=messages, response_format=response_format)
-    return json.loads(response.choices[0].message.content)
+    result = parse_json_object(response.choices[0].message.content, context="Workflow designer")
+    return workflow if result is None else result
 if __name__ == '__main__':
-    with open('/Users/tangjiabin/Documents/reasoning/metachain/chaingraph/common_ragflow-2024.json', 'r') as f:
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("schema_path")
+    args = parser.parse_args()
+    with open(args.schema_path, encoding="utf-8") as f:
         fschema = json.load(f)
     graph_dict = transfer_fschema_to_dict(fschema)
     g = Graph.from_dict(graph_dict)
