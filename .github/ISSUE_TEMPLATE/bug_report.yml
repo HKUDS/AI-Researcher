@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a reproducible problem with AI-Researcher.
+body:
+  - type: markdown
+    attributes:
+      value: Please remove API keys, tokens, and private research data from any commands or logs you share.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the commit or release and how you started AI-Researcher (web UI, CLI, or Docker).
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Include the relevant error or a redacted traceback.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: e.g. Ubuntu 24.04 or Windows 11
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      placeholder: e.g. 3.11.13
+  - type: input
+    id: docker
+    attributes:
+      label: Docker version and image
+      description: Fill this in if the problem involves a container.
+  - type: input
+    id: provider
+    attributes:
+      label: Model provider and model
+      description: Include the provider and model name if relevant.

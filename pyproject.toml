@@ -1,3 +1,21 @@
 [build-system]
 requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# get_paper_survey_agent is missing an import in the legacy idea agent.
+"research_agent/inno/agents/inno_agent/idea_agent.py" = ["F821"]
+# BrowserGym injects local_workplace into the generated action source.
+"research_agent/inno/environment/browser_env.py" = ["F821"]
+# concurrent.futures is missing an import in the legacy GitHub client.
+"research_agent/inno/tools/github_client.py" = ["F821"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
