@@ -318,7 +318,6 @@ async def methodology_composing(research_field: str, instance_id: str):
     
     composer = MethodologyComposer(research_field=research_field, structure_iterations=1)
     
-    # proj_dir = f'/data2/tjb_share/{research_field}/{instance_id}/'
     proj_dir = f'./paper_agent/{research_field}/{instance_id}/'
     # target_paper = "Knowledge Graph Self-Supervised Rationalization for Recommendation"
     # target_paper = 'Heterogeneous Graph Contrastive Learning for Recommendation'
@@ -328,7 +327,6 @@ async def methodology_composing(research_field: str, instance_id: str):
     agent_dir = os.path.join(proj_dir, cache_dirs[-1], 'agents')
     
     model_dir = os.path.join(proj_dir, 'workplace/project/model/')
-    # benchmark_path = f'/data2/tjb/Inno-agent/benchmark/final/{research_field}/{instance_id}.json'
     benchmark_path = f'./benchmark/final/{research_field}/{instance_id}.json'
     # sss
     try:

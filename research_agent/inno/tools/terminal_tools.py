@@ -5,6 +5,8 @@ import base64
 import math
 # from metachain.util import run_command_in_container
 from research_agent.inno.environment.docker_env import DockerEnv, DockerConfig
+from research_agent.constant import COMMAND_TIMEOUT
+from research_agent.inno.logger import LoggerManager, MetaChainLogger
 from research_agent.inno.registry import register_tool
 from research_agent.inno.environment.markdown_browser.requests_markdown_browser import RequestsMarkdownBrowser
 from typing import Tuple, Optional, Dict
@@ -238,23 +240,37 @@ def print_stream(text):
     console.print(f"[grey42]{text}[/grey42]")
 @register_tool("execute_command")
 @process_terminal_response
-def execute_command(command: str, env: DockerEnv) -> str:
+def execute_command(command: str, env: DockerEnv, timeout: int = None) -> str:
     """
     Execute a command in the system shell. Use this function when there is a need to run a system command, and execute programs.
     Args:
         command: The command to execute in the system shell.
+        timeout: Optional execution deadline in seconds.
     Returns:
         A string representation of the exit code and output of the command.
     """
+    logger = LoggerManager.get_logger() or MetaChainLogger(log_path=None)
+    preview = command[:100]
+    seconds = COMMAND_TIMEOUT if timeout is None else timeout
+    started = time.monotonic()
+    logger.info(
+        f"event=start command={preview!r} elapsed_seconds=0 exit_status=pending timeout_seconds={seconds}",
+        title="Command Execution",
+    )
+    status = -1
     try:
-        response = env.run_command(command, print_stream)
+        response = env.run_command(command, print_stream, timeout=timeout)
+        status = response["status"]
         return response
-    except Exception as e:
-        return f"Error running command: {str(e)}"
+    except Exception as error:
+        return f"Error running command: {error}"
+    finally:
+        event = "timeout" if status == 124 else "completion"
+        logger.info(
+            f"event={event} command={preview!r} elapsed_seconds={time.monotonic() - started:.3f} exit_status={status}",
+            title="Command Execution",
+        )
 
-def print_stream(text):
-    console = Console()
-    console.print(f"[grey42]{text}[/grey42]")
 def set_doc(doc_template):
     def decorator(func):
         func.__doc__ = doc_template
@@ -334,7 +350,7 @@ if __name__ == "__main__":
         container_name = "paper_eval_dit", 
         workplace_name = "workplace", 
         communication_port = 7040, 
-        local_root = "/root/tjb/AI-Researcher/research_agent/workplace_test"
+        local_root = os.getenv("LOCAL_ROOT") or str(Path(__file__).resolve().parents[2] / "workplace_test")
     )
     env = DockerEnv(env_config)
     env.init_container()

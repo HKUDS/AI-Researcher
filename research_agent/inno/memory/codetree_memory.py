@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from typing import List, Dict
 from research_agent.inno.memory.rag_memory import Memory, Reranker
 import openai
@@ -107,7 +108,7 @@ if __name__ == "__main__":
     code_memory = CodeTreeMemory(project_path = './code_db', db_name='code_tree', platform='OpenAI')
     
     # 添加代码文件到内存
-    code_memory.add_code_files("/Users/tangjiabin/Documents/reasoning/SelfAgent/workplace_test/SelfAgent", exclude_prefix=['workplace_', '__pycache__', 'code_db', '.git'])
+    code_memory.add_code_files(os.getenv("LOCAL_ROOT") or str(Path(__file__).resolve().parents[3]), exclude_prefix=['workplace_', '__pycache__', 'code_db', '.git'])
     
     # 查询代码
     query_results = code_memory.query_code("The definition of BaseAction", n_results=10)

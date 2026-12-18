@@ -31,6 +31,7 @@ from tenacity import (
     RetryCallState
 )
 from openai import AsyncOpenAI
+from research_agent.response_utils import parse_json_object
 from research_agent.constant import  API_BASE_URL, NOT_SUPPORT_SENDER, MUST_ADD_USER, NOT_SUPPORT_FN_CALL, NOT_USE_FN_CALL
 from research_agent.inno.fn_call_converter import convert_tools_to_description, convert_non_fncall_messages_to_fncall_messages, SYSTEM_PROMPT_SUFFIX_TEMPLATE, convert_fn_messages_to_non_fn_messages, interleave_user_into_messages
 from research_agent.inno.memory.utils import encode_string_by_tiktoken, decode_tokens_by_tiktoken
@@ -170,7 +171,7 @@ class MetaChain:
                 )
             case _:
                 try:
-                    return Result(value=str(result))
+                    return Result(value="" if result is None else str(result))
                 except Exception as e:
                     error_message = f"Failed to cast response to string: {result}. Make sure agent functions return a string or Result object. Error: {str(e)}"
                     self.logger.info(error_message, title="Handle Function Result Error", color="red")
@@ -202,20 +203,16 @@ class MetaChain:
                     }
                 )
                 continue
-            args = json.loads(tool_call.function.arguments)
+            args = parse_json_object(tool_call.function.arguments, context=f"Tool {name} arguments")
             
-            # debug_print(
-            #     debug, f"Processing tool call: {name} with arguments {args}")
             func = function_map[name]
-            # pass context_variables to agent functions
-            if __CTX_VARS_NAME__ in func.__code__.co_varnames:
-                args[__CTX_VARS_NAME__] = context_variables
             try:
-                raw_result = function_map[name](**args)
+                if args is None:
+                    raise ValueError("Expected a JSON object for tool arguments. Use {} for a tool without arguments.")
+                if __CTX_VARS_NAME__ in func.__code__.co_varnames:
+                    args = {**args, __CTX_VARS_NAME__: context_variables}
+                raw_result = func(**args)
             except Exception as e:
-                # if "case_resolved" in name:
-                #     raw_result = function_map[name](tool_call.function.arguments)
-                # else:
                 self.logger.info(f"[Tool Call Error] The execution of tool {name} failed. Error: {e}", title="Tool Call Error", color="red")
                 partial_response.messages.append(
                     {
@@ -303,7 +300,10 @@ class MetaChain:
                 stream=stream,
                 debug=debug,
             )
-            message: Message = completion.choices[0].message
+            message: Message = completion.choices[0].message if completion and completion.choices else None
+            if message is None:
+                self.logger.info("Model returned no message.", title="End Turn", color="yellow")
+                break
             message.sender = active_agent.name
             # debug_print(debug, "Received completion:", message.model_dump_json(indent=4), log_path=log_path, title="Received Completion", color="blue")
             self.logger.pretty_print_messages(message)
@@ -400,9 +400,14 @@ class MetaChain:
             completion_response = await acompletion(**create_params)
         elif create_model in NOT_USE_FN_CALL:
             assert agent.tool_choice == "required", f"Non-function calling mode MUST use tool_choice = 'required' rather than {agent.tool_choice}"
-            last_content = messages[-1]["content"]
+            last_content = messages[-1].get("content") or ""
             tools_description = convert_tools_to_description(tools)
-            messages[-1]["content"] = last_content + "\n[IMPORTANT] You MUST use the tools provided to complete the task.\n" + SYSTEM_PROMPT_SUFFIX_TEMPLATE.format(description=tools_description)
+            tool_prompt = "\n[IMPORTANT] You MUST use the tools provided to complete the task.\n" + SYSTEM_PROMPT_SUFFIX_TEMPLATE.format(description=tools_description)
+            if isinstance(last_content, list):
+                last_content = [*last_content, {"type": "text", "text": tool_prompt}]
+            else:
+                last_content += tool_prompt
+            messages[-1] = {**messages[-1], "content": last_content}
             NO_SENDER_MODE = False
             for not_sender_model in NOT_SUPPORT_SENDER:
                 if not_sender_model in create_model:
@@ -427,9 +432,11 @@ class MetaChain:
                 "base_url": API_BASE_URL,
             }
             completion_response = await acompletion(**create_params)
+            if not completion_response or not completion_response.choices or completion_response.choices[0].message is None:
+                return completion_response
             last_message = [{"role": "assistant", "content": completion_response.choices[0].message.content}]
             converted_message = convert_non_fncall_messages_to_fncall_messages(last_message, tools)
-            converted_tool_calls = [ChatCompletionMessageToolCall(**tool_call) for tool_call in converted_message[0]["tool_calls"]]
+            converted_tool_calls = [ChatCompletionMessageToolCall(**tool_call) for tool_call in converted_message[0].get("tool_calls") or []]
             completion_response.choices[0].message = litellmMessage(content = converted_message[0]["content"], role = "assistant", tool_calls = converted_tool_calls)
         # response = await client.chat.completions.create(**create_params)
         return completion_response
@@ -492,6 +499,7 @@ class MetaChain:
         assert stream == False, "Async run does not support stream"
         active_agent = agent
         enter_agent = agent
+        requested_tool = False
         context_variables = copy.deepcopy(context_variables)
         history = copy.deepcopy(messages)
         init_len = len(messages)
@@ -514,7 +522,10 @@ class MetaChain:
                 self.logger.info(f"Error: {e}", title="Error", color="red")
                 history.append({"role": "error", "content": f"Error: {e}"})
                 break
-            message: Message = completion_response.choices[0].message
+            message: Message = completion_response.choices[0].message if completion_response and completion_response.choices else None
+            if message is None:
+                self.logger.info("Model returned no message.", title="End Turn", color="yellow")
+                break
             message.sender = active_agent.name
             # debug_print(debug, "Received completion:", message.model_dump_json(indent=4), log_path=log_path, title="Received Completion", color="blue")
             self.logger.pretty_print_messages(message)
@@ -522,63 +533,44 @@ class MetaChain:
                 json.loads(message.model_dump_json())
             )  # to avoid OpenAI types (?)
 
-            if enter_agent.tool_choice != "required":
-                if (not message.tool_calls and active_agent.name == enter_agent.name) or not execute_tools:
-                    self.logger.info("Ending turn.", title="End Turn", color="red")
-                    break
-            else: 
-                if (message.tool_calls and message.tool_calls[0].function.name == "case_resolved") or not execute_tools:
-                    self.logger.info("Ending turn with case resolved.", title="End Turn", color="red")
-                    try:
-                        partial_response = self.handle_tool_calls(
-                            message.tool_calls, active_agent.functions, context_variables, debug, handle_mm_func=active_agent.handle_mm_func
-                        )
-                        history.extend(partial_response.messages)
-                        context_variables.update(partial_response.context_variables)
-                        if partial_response.messages[-1]["content"].startswith("[Tool Call Error]") is False:
-                            break
-                        else: 
-                            print("continue")
-                            continue
-                    except Exception as e:
-                        self.logger.info(f"Error: {e}", title="Error", color="red")
-                        history.append({"role": "error", "content": f"Error: {e}"})
-                        break
-                elif (message.tool_calls and message.tool_calls[0].function.name == "case_not_resolved") or not execute_tools:
-                    self.logger.info("Ending turn with case not resolved.", title="End Turn", color="red")
-                    try:
-                        partial_response = self.handle_tool_calls(
-                            message.tool_calls, active_agent.functions, context_variables, debug, handle_mm_func=active_agent.handle_mm_func
-                        )
-                        history.extend(partial_response.messages)
-                        context_variables.update(partial_response.context_variables)
-                        if partial_response.messages[-1]["content"].startswith("[Tool Call Error]") is False:
-                            break
-                        else: 
-                            print("continue")
-                            continue
-                    except Exception as e:
-                        self.logger.info(f"Error: {e}", title="Error", color="red")
-                        history.append({"role": "error", "content": f"Error: {e}"})
-                        break
-            # if (message.tool_calls and message.tool_calls[0].function.name == "case_resolved") or not execute_tools:
-            #     debug_print(debug, "Ending turn.", log_path=log_path, title="End Turn", color="red")
-            #     break
+            tool_calls = message.tool_calls
+            content = message.content
+            if not execute_tools:
+                break
+            if not tool_calls and (not content or isinstance(content, str) and not content.strip()):
+                self.logger.info("Ending turn without a final answer.", title="End Turn", color="yellow")
+                break
+            if not tool_calls and enter_agent.tool_choice != "required" and active_agent.name == enter_agent.name:
+                self.logger.info("Ending turn.", title="End Turn", color="red")
+                break
 
-            # handle function calls, updating context_variables, and switching agents
-            if message.tool_calls:
+            if tool_calls:
+                requested_tool = False
                 try:
                     partial_response = self.handle_tool_calls(
-                    message.tool_calls, active_agent.functions, context_variables, debug, handle_mm_func=active_agent.handle_mm_func
-                )
+                        tool_calls, active_agent.functions, context_variables, debug, handle_mm_func=active_agent.handle_mm_func
+                    )
                 except Exception as e:
                     self.logger.info(f"Error: {e}", title="Error", color="red")
                     history.append({"role": "error", "content": f"Error: {e}"})
                     break
             else:
+                if requested_tool:
+                    self.logger.info("Model returned text after a tool-use reminder.", title="End Turn", color="yellow")
+                    break
+                requested_tool = True
                 partial_response = Response(messages=[{"role": "user", "content": "Please use the tools provided to complete the task."}])
             history.extend(partial_response.messages)
             context_variables.update(partial_response.context_variables)
+            if (
+                tool_calls
+                and enter_agent.tool_choice == "required"
+                and tool_calls[0].function.name in {"case_resolved", "case_not_resolved"}
+            ):
+                result = partial_response.messages[0]
+                if not result["content"].startswith("[Tool Call Error]"):
+                    self.logger.info(f"Ending turn with {result['name']}.", title="End Turn", color="red")
+                    break
             if partial_response.agent:
                 active_agent = partial_response.agent
 

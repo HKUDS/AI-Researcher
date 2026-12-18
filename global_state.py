@@ -1,6 +1,10 @@
-# global_state.py
+from contextvars import ContextVar
+from threading import Lock
 
 LOG_PATH = ""
+
+RUN_LOCK = Lock()
+INTERACTIVE_CACHE = ContextVar("interactive_cache", default=True)
 
 START_FLAG = False
 FIRST_MAIN = False

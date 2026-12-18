@@ -1193,6 +1193,5 @@ if __name__ == "__main__":
         # 关闭浏览器
         browser.close()
     # mdconvert = MarkdownConverter()
-    # res = mdconvert.convert_local("/Users/tangjiabin/Documents/reasoning/metachain/eval_data/GAIA/2023/validation/2b3ef98c-cc05-450b-a719-711aee40ac65.mp3")
     # print('title:', res.title)
     # print('content:', res.text_content)

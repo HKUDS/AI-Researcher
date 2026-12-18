@@ -89,3 +89,21 @@ def test_section_composer_falls_back_to_bundled_template(monkeypatch, tmp_path):
 
     assert expected.strip()
     assert section["SectionComposer"].get_random_template(composer) == expected
+
+
+def test_platform_and_timeout_defaults_preserve_the_bundled_image(monkeypatch):
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda: False)
+    for key in ("BASE_IMAGES", "PLATFORM", "COMMAND_TIMEOUT"):
+        monkeypatch.delenv(key, raising=False)
+
+    constants_path = str(ROOT / "research_agent" / "constant.py")
+    config = runpy.run_path(constants_path)
+    assert config["PLATFORM"] == "linux/amd64"
+    assert config["BASE_IMAGES"] == "tjbtech1/airesearcher:v1"
+    assert config["COMMAND_TIMEOUT"] == 600
+
+    monkeypatch.setenv("PLATFORM", "")
+    monkeypatch.setenv("COMMAND_TIMEOUT", "12.5")
+    config = runpy.run_path(constants_path)
+    assert config["PLATFORM"] == ""
+    assert config["COMMAND_TIMEOUT"] == 12.5

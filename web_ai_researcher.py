@@ -1,7 +1,10 @@
-from main_ai_researcher import ENV_FILE, PROJECT_DIR, get_args_paper, main_ai_researcher
+from main_ai_researcher import (
+    DETAILED_IDEA_MODE, ENV_FILE, PAPER_MODE, PROJECT_DIR, REFERENCE_IDEA_MODE,
+    get_args_paper, main_ai_researcher, normalize_mode,
+)
+from html import escape
 import os
 import gradio as gr
-import time
 import json
 import logging
 import datetime
@@ -157,29 +160,7 @@ LOG_FILE = None
 LOG_READ_FILE = None
 PAPER_LOG = None
 # PAPER_LOG = './paper_agent/paper_logs/rotated_vq.log'
-LOG_QUEUE: queue.Queue = queue.Queue()
-STOP_LOG_THREAD = threading.Event()
-CURRENT_PROCESS = None
-STOP_REQUESTED = threading.Event()
 
-
-
-
-# 日志读取和更新函数
-def log_reader_thread(log_file):
-    try:
-        with open(log_file, "r", encoding="utf-8") as f:
-            # 移动到文件末尾
-            f.seek(0, 2)
-
-            while not STOP_LOG_THREAD.is_set():
-                line = f.readline()
-                if line:
-                    LOG_QUEUE.put(line)
-                else:
-                    time.sleep(0.1)
-    except Exception as e:
-        logging.error(f"Exception occurred in background log reader thread: {str(e)}")
 
 def parse_logs_incrementally(logs, state_list, last_index):
     existing_inputs = set()
@@ -395,58 +376,29 @@ def parse_logs_incrementally(logs, state_list, last_index):
 
 
 
-def get_latest_logs(max_lines=500, state=None, queue_source=None, last_index=0):
-
-    logs = []
-    log_queue = queue_source if queue_source else LOG_QUEUE
-    temp_queue = queue.Queue()
-    temp_logs = []
-
-
+def get_latest_logs(state, offset, *, final=False):
+    if not LOG_FILE:
+        return state, offset
     try:
-        while not log_queue.empty():
-            log = log_queue.get_nowait()
-            temp_logs.append(log)
-            temp_queue.put(log)  # 将日志放回临时队列
-    except queue.Empty:
-        pass
+        with open(LOG_FILE, "rb") as log_file:
+            log_file.seek(0, os.SEEK_END)
+            log_file.seek(offset if offset <= log_file.tell() else 0)
+            lines = log_file.readlines() if final else log_file.readlines(64 * 1024)
+            offset = log_file.tell()
+    except OSError:
+        logging.exception("Could not read research logs")
+        return state, offset
 
-    logs = temp_logs
-
-    if LOG_FILE and os.path.exists(LOG_FILE):
-        try:
-            with open(LOG_FILE, "r", encoding="utf-8") as f:
-                all_lines = f.readlines()
-                logs = all_lines
-        except Exception as e:
-            error_msg = f"Error reading log file: {str(e)}"
-            logging.error(error_msg)
-            if not logs:
-                logs = [error_msg]
-
-    if not logs:
-        return state, 0
-
-
-    filtered_logs = []
-    for log in logs:
-        if "- INFO -" not in log:
-            filtered_logs.append(log)
-
-    if not filtered_logs:
-        return state, 0
-
-    final_contents, updated_index = parse_logs_incrementally(filtered_logs, state, last_index)
-
-    return final_contents, updated_index
-
+    logs = [line.decode("utf-8", errors="replace") for line in lines if b"- INFO -" not in line]
+    parsed, _ = parse_logs_incrementally(logs, list(state), 0)
+    return parsed, offset
 
 
 # Dictionary containing module descriptions
 MODULE_DESCRIPTIONS = {
-    "Detailed Idea Description": "At this level, users provide comprehensive descriptions of their specific research ideas. The system processes these detailed inputs to develop implementation strategies based on the user's explicit requirements. Examples 1-2 are the templates of this mode.",
-    "Reference-Based Ideation": "This simpler level involves users submitting reference papers without a specific idea in mind. The user query typically follows the format: "'"I have some reference papers, please come up with an innovative idea and implement it with these papers."'" The system then analyzes the provided references to generate and develop novel research concepts. Examples 3-4 are the templates of this mode.",
-    "Paper Generation Agent": "Once all research and experimental work is finished, employ this agent for paper generation",
+    DETAILED_IDEA_MODE: "At this level, users provide comprehensive descriptions of their specific research ideas. The system processes these detailed inputs to develop implementation strategies based on the user's explicit requirements. Examples 1-2 are the templates of this mode.",
+    REFERENCE_IDEA_MODE: "This simpler level involves users submitting reference papers without a specific idea in mind. The user query typically follows the format: "'"I have some reference papers, please come up with an innovative idea and implement it with these papers."'" The system then analyzes the provided references to generate and develop novel research concepts. Examples 3-4 are the templates of this mode.",
+    PAPER_MODE: "Once all research and experimental work is finished, employ this agent for paper generation",
     # "exit": "exit mode"
 }
 
@@ -490,85 +442,69 @@ FIRECRAWL_API_KEY='Your_Key'
 """
 
 
-def validate_input(question: str) -> bool:
-    """验证用户输入是否有效
-
-    Args:
-        question: 用户问题
-
-    Returns:
-        bool: 输入是否有效
-    """
-    # 检查输入是否为空或只包含空格
-    if not question or question.strip() == "":
-        return False
-    return True
-
-
 def run_ai_researcher(question: str, reference: str, example_module: str) -> Tuple[str, str, str]:
-    global CURRENT_PROCESS
-
-    # 验证输入
-    if not validate_input(question):
-        logging.warning("User submitted invalid input")
-        return ("Please enter a valid question", "0", "❌ Error: Invalid input question")
+    mode = normalize_mode(example_module)
+    if not isinstance(mode, str) or mode not in MODULE_DESCRIPTIONS:
+        return (f"Selected module {example_module!r} is unsupported", "0", "❌ Error: Unsupported module")
+    if mode == DETAILED_IDEA_MODE and not (question or "").strip():
+        return ("Please enter a research idea", "0", "❌ Error: A research idea is required")
+    if mode == REFERENCE_IDEA_MODE and not ((reference or "").strip() or (question or "").strip()):
+        return ("Please enter reference papers", "0", "❌ Error: Reference papers are required")
 
     try:
-        # 确保环境变量已加载
         load_env_vars()
-        logging.info(f"Processing question: '{question}', using module: {example_module}")
+        logging.info("Starting research module %s", mode)
+        answer = main_ai_researcher(question, reference, mode)
+    except Exception as error:
+        logging.exception("Research module %s failed", mode)
+        return (f"Research run failed: {error}", "0", f"❌ Error: {error}")
+    return (answer, "Completion tokens: 0 | Prompt tokens: 0 | Total: 0", "✅ Successfully completed")
 
-        # 检查模块是否在MODULE_DESCRIPTIONS中
-        if example_module not in MODULE_DESCRIPTIONS:
-            logging.error(f"User selected an unsupported module: {example_module}")
-            return (
-                f"Selected module '{example_module}' is not supported",
-                "0",
-                "❌ Error: Unsupported module",
-            )
 
- 
-        # 运行
+def process_with_live_logs(question, reference, module_name, state, last_index):
+    """Yield conversation updates and the worker's terminal status to Gradio."""
+    results = queue.Queue()
+
+    def run():
+        results.put(run_ai_researcher(question, reference, module_name))
+
+    def update(status, indicator, *, final=False):
+        nonlocal state, last_index
         try:
-            # logging.info("Runing AI Researcher...")
-            # answer, chat_history, token_info = run_society(society)
-            answer = main_ai_researcher(question, reference, example_module)
-            logging.info("Sucessully Runing AI Researcher")
-        except Exception as e:
-            logging.error(f"Error occurred while running Researcher: {str(e)}")
-            return (
-                f"Error occurred while running Researcher: {str(e)}",
-                "0",
-                f"❌ Error: Run failed - {str(e)}",
-            )
-
-        token_info = None
-        if not isinstance(token_info, dict):
-            token_info = {}
-
-        completion_tokens = token_info.get("completion_token_count", 0)
-        prompt_tokens = token_info.get("prompt_token_count", 0)
-        total_tokens = completion_tokens + prompt_tokens
-
-        logging.info(
-            f"Processing completed, token usage: completion={completion_tokens}, prompt={prompt_tokens}, total={total_tokens}"
-        )
-
+            state, last_index = get_latest_logs(state, last_index, final=final)
+        except Exception:
+            logging.exception("Could not update the conversation log")
+        visible = [(user or None, bot or None) for user, bot in state if user or bot]
         return (
-            answer,
-            f"Completion tokens: {completion_tokens:,} | Prompt tokens: {prompt_tokens:,} | Total: {total_tokens:,}",
-            "✅ Successfully completed",
+            state,
+            f"<span class='status-indicator status-{indicator}'></span> {escape(status)}",
+            visible,
+            None,
+            last_index,
         )
 
-    except Exception as e:
-        logging.error(
-            f"Uncaught error occurred while processing the question: {str(e)}"
-        )
-        return (f"Error occurred: {str(e)}", "0", f"❌ Error: {str(e)}")
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    yield update("Processing...", "running")
+    while True:
+        try:
+            _, _, status = results.get(timeout=1)
+        except queue.Empty:
+            if worker.is_alive():
+                yield update("Processing...", "running")
+                continue
+            try:
+                # The worker may finish between the timed wait and is_alive().
+                _, _, status = results.get_nowait()
+            except queue.Empty:
+                status = "❌ Error: Research worker exited without a result"
+        indicator = "error" if status.startswith("❌") else "success"
+        yield update(status, indicator, final=True)
+        return
 
 
 def update_module_description(module_name: str) -> str:
-    return MODULE_DESCRIPTIONS.get(module_name, "No description available")
+    return MODULE_DESCRIPTIONS.get(normalize_mode(module_name), "No description available")
 
 
 # 存储前端配置的环境变量
@@ -648,9 +584,6 @@ def save_env_vars(env_vars):
 
         # 重新加载环境变量以确保生效
         load_dotenv(dotenv_path, override=True)
-        global_state.START_FLAG = False
-        global_state.FIRST_MAIN = False
-        # autoagent_init(container_name, port, test_pull_name, git_clone, local_env, LOG_FILE)
 
         return True, "Environment variables have been successfully saved!"
     except Exception as e:
@@ -907,125 +840,6 @@ def get_env_var_value(key):
 
 
 def create_ui():
-
-    def clear_log_file():
-        """清空日志文件内容"""
-        try:
-            if LOG_FILE and os.path.exists(LOG_FILE):
-                # 清空日志文件内容而不是删除文件
-                open(LOG_FILE, "w").close()
-                logging.info("Log file has been cleared")
-                # 清空日志队列
-                while not LOG_QUEUE.empty():
-                    try:
-                        LOG_QUEUE.get_nowait()
-                    except queue.Empty:
-                        break
-                return ""
-            else:
-                return ""
-        except Exception as e:
-            logging.error(f"Error clearing log file: {str(e)}")
-            return ""
-
-    # 创建一个实时日志更新函数
-    def process_with_live_logs(question, reference, module_name, state, last_index):
-        """处理问题并实时更新日志"""
-        global CURRENT_PROCESS
-
-        result_queue = queue.Queue()
-
-        def process_in_background():
-            try:
-                result = run_ai_researcher(question, reference, module_name)
-                result_queue.put(result)
-            except Exception as e:
-                result_queue.put(
-                    (f"Error occurred: {str(e)}", "0", f"❌ Error: {str(e)}")
-                )
-
-        # 过滤空内容的对话记录
-        def filter_empty_conversations(conversations):
-            """过滤掉完全空的对话记录，并处理部分空内容"""
-            filtered = []
-            for user_msg, bot_msg in conversations:
-                # 检查是否两者都为空
-                user_empty = not user_msg.strip()
-                bot_empty = not bot_msg.strip()
-                
-                # 如果两者都为空，则跳过这个对话记录
-                if user_empty and bot_empty:
-                    continue
-                
-                # 如果只有一个为空，保留非空的那个，空的用None替代
-                processed_user = user_msg if not user_empty else None
-                processed_bot = bot_msg if not bot_empty else None
-                
-                filtered.append((processed_user, processed_bot))
-            return filtered
-
-        # 启动后台处理线程
-        bg_thread = threading.Thread(target=process_in_background)
-        CURRENT_PROCESS = bg_thread  # 记录当前进程
-        bg_thread.start()
-        # scroll_script = "<script>scrollToBottom();</script>"
-        # scroll_script = "<script>document.getElementById('top')?.scrollIntoView();</script>"
-        # scroll_script = "<script>document.getElementById('down').scrollTop = document.getElementById('chat-log').scrollHeight;</script>"
-        scroll_script = None
-
-
-
-        # 在等待处理完成的同时，每秒更新一次日志
-        while bg_thread.is_alive():
-            # 更新对话记录显示
-            logs2, updated_index = get_latest_logs(500, state, LOG_QUEUE, last_index)
-            # 过滤空内容的对话记录
-            filtered_logs = filter_empty_conversations(logs2)
-            # scroll_script = "<script>scrollToBottom();</script>"
-            # 始终更新状态
-            yield (
-                state,
-                "<span class='status-indicator status-running'></span> Processing...",
-                filtered_logs,
-                scroll_script, 
-                updated_index
-            )
-
-            time.sleep(1)
-
-        # 处理完成，获取结果
-        if not result_queue.empty():
-            result = result_queue.get()
-            answer, token_count, status = result
-
-            # 最后一次更新对话记录
-            logs2, updated_index = get_latest_logs(500, state, LOG_QUEUE, last_index)
-            # 过滤空内容的对话记录
-            filtered_logs = filter_empty_conversations(logs2)
-
-            # 根据状态设置不同的指示器
-            if "错误" in status:
-                status_with_indicator = (
-                    f"<span class='status-indicator status-error'></span> {status}"
-                )
-            else:
-                status_with_indicator = (
-                    f"<span class='status-indicator status-success'></span> {status}"
-                )
-
-            yield token_count, status_with_indicator, filtered_logs, scroll_script, updated_index
-            # yield token_count, status_with_indicator, logs2
-        else:
-            logs2, updated_index = get_latest_logs(500, state, LOG_QUEUE, last_index)
-            # 过滤空内容的对话记录
-            filtered_logs = filter_empty_conversations(logs2)
-            yield (
-                state,
-                "<span class='status-indicator status-error'></span> Terminated",
-                filtered_logs,
-                None, 
-                updated_index
-            )
 
     with gr.Blocks(theme=gr.themes.Soft(primary_hue="amber")) as app:
     #     gr.HTML("""
@@ -1416,7 +1230,7 @@ def create_ui():
                 # 只包含MODULE_DESCRIPTIONS中定义的模块
                 module_dropdown = gr.Dropdown(
                     choices=list(MODULE_DESCRIPTIONS.keys()),
-                    value="Detailed Idea Description",
+                    value=DETAILED_IDEA_MODE,
                     label="Select Mode",
                     interactive=True,
                 )
@@ -1425,7 +1239,7 @@ def create_ui():
                 module_description = gr.Textbox(
                     lines=3,
                     max_lines=5,
-                    value=MODULE_DESCRIPTIONS["Detailed Idea Description"],
+                    value=MODULE_DESCRIPTIONS[DETAILED_IDEA_MODE],
                     label="Mode Description",
                     interactive=False,
                     elem_classes="module-info",
@@ -1631,12 +1445,6 @@ def main():
         LOG_READ_FILE = setup_path()
         # logging.info("AutoAgent Web application is running")
 
-        log_thread = threading.Thread(
-            target=log_reader_thread, args=(LOG_FILE,), daemon=True
-        )
-        log_thread.start()
-        logging.info("Log reading thread started")
-
         init_env_file()
         app = create_ui()
 
@@ -1660,8 +1468,6 @@ def main():
         traceback.print_exc()
 
     finally:
-        STOP_LOG_THREAD.set()
-        STOP_REQUESTED.set()
         logging.info("Application closed")
 
 

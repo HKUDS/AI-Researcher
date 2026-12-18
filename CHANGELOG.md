@@ -16,6 +16,10 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 ### Fixed
 
+- 2026-12-18 — Validate agent JSON, retain Survey Agent notes when final text is missing, and recover reference selections from the task metadata. [#61](https://github.com/HKUDS/AI-Researcher/issues/61)
+- 2026-12-18 — Bound command execution and socket waits with `COMMAND_TIMEOUT`, return partial output on timeout, and trace command start and outcome. [#62](https://github.com/HKUDS/AI-Researcher/issues/62)
+- 2026-12-18 — Route Method Design to the detailed-idea workflow, bypass terminal cache prompts in WebUI runs, and restore run state on failure. [#84](https://github.com/HKUDS/AI-Researcher/issues/84)
+- 2026-12-18 — Remove machine-specific paths and allow Docker to select the platform when `PLATFORM` is empty. [#28](https://github.com/HKUDS/AI-Researcher/issues/28) · [#58](https://github.com/HKUDS/AI-Researcher/issues/58) · [#94](https://github.com/HKUDS/AI-Researcher/issues/94)
 - 2026-11-23 — Fixed root `.env` loading during local startup, renamed paper templates for Windows checkout, and fixed terminal output encoding. [#103](https://github.com/HKUDS/AI-Researcher/pull/103)
 
 ### Security

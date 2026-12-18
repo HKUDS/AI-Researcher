@@ -97,60 +97,60 @@ class CodeReranker(Reranker):
         Example: 
         [Query]: "The definition of 'BaseAgent'"
         [Code files]: 
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/__init__.py
+        File: sa/agents/__init__.py
         Content: from .ABCAgent import ABCAgent
         from .BaseAgent import BaseAgent
         from .ManagerAgent import ManagerAge...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/__init__.py
+        File: sa/agents/__init__.py
         Content: from .ABCAgent import ABCAgent
         from .BaseAgent import BaseAgent
         from .ManagerAgent import ManagerAge...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/__init__.py
+        File: sa/agents/__init__.py
         Content: from .ABCAgent import ABCAgent
         from .BaseAgent import BaseAgent
         from .ManagerAgent import ManagerAge...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/__init__.py
+        File: sa/agents/__init__.py
         Content: from .ABCAgent import ABCAgent
         from .BaseAgent import BaseAgent
         from .ManagerAgent import ManagerAge...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agent_prompts/__init__.py
+        File: sa/agent_prompts/__init__.py
         Content: from .BasePrompt import BasePromptGen, ManagerPromptGen, PromptGen
         ...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agent_prompts/__init__.py
+        File: sa/agent_prompts/__init__.py
         Content: from .BasePrompt import BasePromptGen, ManagerPromptGen, PromptGen
         ...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agent_prompts/__init__.py
+        File: sa/agent_prompts/__init__.py
         Content: from .BasePrompt import BasePromptGen, ManagerPromptGen, PromptGen
         ...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agent_prompts/__init__.py
+        File: sa/agent_prompts/__init__.py
         Content: from .BasePrompt import BasePromptGen, ManagerPromptGen, PromptGen
         ...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/BaseAgent.py
+        File: sa/agents/BaseAgent.py
         Content: from typing import List
 
         from sa.actions import BaseAction, FinishAct, ThinkAct, PlanAct
         from sa.age...
         ---
-        File: /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/BaseAgent.py
+        File: sa/agents/BaseAgent.py
         Content: from typing import List
 
         from sa.actions import BaseAction, FinishAct, ThinkAct, PlanAct
         from sa.age...
         ---
         [Reranked 5 code files]:
-        1. /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/BaseAgent.py
-        2. /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/__init__.py
-        3. /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/ABCAgent.py
-        4. /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/ManagerAgent.py
-        5. /Users/tangjiabin/Documents/reasoning/SelfAgent/sa/agents/AgentLogger.py
+        1. sa/agents/BaseAgent.py
+        2. sa/agents/__init__.py
+        3. sa/agents/ABCAgent.py
+        4. sa/agents/ManagerAgent.py
+        5. sa/agents/AgentLogger.py
         """
         wrapped_query_results = self.wrap_query_results(query_results)
         user_prompt = \

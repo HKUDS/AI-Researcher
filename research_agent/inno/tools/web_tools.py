@@ -372,7 +372,11 @@ I have converted the current page into clean markdown format:
         )
 
 if __name__ == "__main__":
-    env = BrowserEnv(browsergym_eval_env = None, local_root="/Users/tangjiabin/Documents/reasoning/metachain", workplace_name="workplace_gaia_eval")
+    import os
+    from pathlib import Path
+
+    local_root = os.getenv("LOCAL_ROOT") or str(Path(__file__).resolve().parents[3])
+    env = BrowserEnv(browsergym_eval_env = None, local_root=local_root, workplace_name="workplace_gaia_eval")
     # code_env = DockerEnv(DockerConfig(container_name = "gaia_lite_eval", 
     # workplace_name = "workplace_gaia_eval", 
     # communication_port = 12345, 

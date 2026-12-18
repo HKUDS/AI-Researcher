@@ -1,11 +1,11 @@
 import json
 import os
+import global_state
 from research_agent.inno.util import single_select_menu
 from research_agent.inno.core import MetaChain, MetaChainLogger
 from typing import Union, Dict, List, Callable, Any
 from research_agent.inno import Agent
 from abc import ABC, abstractmethod
-from torch import nn
 
 class AgentModule:
     def __init__(self, agent: Agent, client: MetaChain, cache_path: str):
@@ -13,35 +13,29 @@ class AgentModule:
         self.client = client
         self.cache_path = cache_path
     async def __call__(self, messages: List[Dict], context_variables: Dict, iter_times: int = None, *args, **kwargs):
-        # messages = [{"role": "user", "content": query}]
-        agent_cache, escape_running = self.check_cache(self.agent.name, iter_times)
-        if agent_cache and escape_running:
-            messages.extend(agent_cache["messages"])
-            context_variables.update(agent_cache["context_variables"])
-        elif agent_cache and not escape_running:
-            messages.extend(agent_cache["messages"])
-            context_variables.update(agent_cache["context_variables"])
-            response = await self.client.run_async(self.agent, messages, context_variables=context_variables, debug=True)
-            ret_messages = response.messages
-            ret_context_variables = response.context_variables
-            if ret_messages[-1]["role"] != "error":
-                ret_messages.append({"role": "success", "content": "The agent successfully generated a response."})
-            self.save_cache(self.agent.name, agent_cache["messages"] + ret_messages[:-1], iter_times, ret_context_variables)
-            messages.extend(ret_messages[:-1])
-            context_variables.update(ret_context_variables)
-            if ret_messages[-1]["role"] == "error":
-                raise Exception(ret_messages[-1]["content"])
-        else:
-            response = await self.client.run_async(self.agent, messages, context_variables=context_variables, debug=True)
-            ret_messages = response.messages
-            ret_context_variables = response.context_variables
-            if ret_messages[-1]["role"] != "error":
-                ret_messages.append({"role": "success", "content": "The agent successfully generated a response."})
-            self.save_cache(self.agent.name, ret_messages[:-1], iter_times, ret_context_variables)
-            messages.extend(ret_messages[:-1])
-            context_variables.update(ret_context_variables)
-            if ret_messages[-1]["role"] == "error":
-                raise Exception(ret_messages[-1]["content"])
+        cache, reuse = self.check_cache(self.agent.name, iter_times)
+        cached_messages = []
+        if cache:
+            cached_messages = cache["messages"]
+            messages.extend(cached_messages)
+            context_variables.update(cache.get("context_variables") or {})
+            if reuse:
+                return messages, context_variables
+
+        response = await self.client.run_async(
+            self.agent, messages, context_variables=context_variables, debug=True
+        )
+        new_messages = response.messages or []
+        context_variables.update(response.context_variables or {})
+        error = None
+        if new_messages and new_messages[-1].get("role") == "error":
+            error = new_messages[-1].get("content") or f"{self.agent.name} failed."
+            new_messages = new_messages[:-1]
+        if new_messages:
+            self.save_cache(self.agent.name, cached_messages + new_messages, iter_times, context_variables)
+            messages.extend(new_messages)
+        if error:
+            raise RuntimeError(error)
         return messages, context_variables
     def save_cache(self, agent_name, messages, iter_times: int = None, context_variables: Dict = None):
         agent_name = agent_name.replace(" ", "_").lower()
@@ -56,7 +50,7 @@ class AgentModule:
         if iter_times is not None:
             agent_name_norm = agent_name_norm + f"_iter_{iter_times}"
         cache_file = f"{self.cache_path}/agents/{agent_name_norm}.json"
-        if os.path.exists(cache_file):
+        if global_state.INTERACTIVE_CACHE.get() and os.path.exists(cache_file):
             choice = single_select_menu(["Yes", "Resume", "No"], f"The agent '{agent_name}' cache file exists, do you want to use it?")
             if choice == "Yes":
                 with open(cache_file, "r", encoding="utf-8") as f:
@@ -95,7 +89,7 @@ class ToolModule:
     def check_cache(self, tool_name: str):
         tool_name = tool_name
         cache_file = f"{self.cache_path}/tools/{tool_name}.json"
-        if os.path.exists(cache_file):
+        if global_state.INTERACTIVE_CACHE.get() and os.path.exists(cache_file):
             choice = single_select_menu(["Yes", "No"], f"The tool '{tool_name}' cache file exists, do you want to use it?")
             if choice == "Yes":
                 with open(cache_file, "r", encoding="utf-8") as f:

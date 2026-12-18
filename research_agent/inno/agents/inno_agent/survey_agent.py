@@ -145,12 +145,20 @@ def case_resolved(context_variables: dict):
     """
     After you have taken enough notes for the innovation, you should use this function to merge the notes for the further innovation.
     """
-    merge_notes = "\n".join([f"## {note['definition']}\n* The math formula is:\n{note['math_formula']}\n* * The code implementation is:\n{note['code_implementation']}\n* Reference papers are:\n{note['reference_papers']}\n* Reference codebases are:\n{note['reference_codebases']}" for note in context_variables["notes"]])
-    ret_val = f"""\
-I have merged the notes for the innovation.
-The notes are as follows:
-{merge_notes}
-"""
+    fields = {
+        "math_formula": "Math formula",
+        "code_implementation": "Code implementation",
+        "reference_papers": "Reference papers",
+        "reference_codebases": "Reference codebases",
+    }
+    sections = []
+    for note in context_variables.get("notes") or []:
+        lines = [f"## {note.get('definition') or 'Unspecified concept'}"]
+        for key, label in fields.items():
+            if note.get(key):
+                lines.append(f"* {label}:\n{note[key]}")
+        sections.append("\n".join(lines))
+    ret_val = "\n\n".join(sections) or "Survey Agent did not collect any notes."
     return Result(
         value=ret_val,
         context_variables=context_variables,
@@ -259,7 +267,7 @@ Your goal is to create a complete knowledge base that bridges theoretical concep
         ret_val = f"""\
 You should explore the papers and extract the math formula for the academic definition: {academic_definition}.
 """
-        context_variables["notes"].append({"definition": academic_definition})
+        context_variables.setdefault("notes", []).append({"definition": academic_definition})
         return Result(
             value=ret_val,
             agent=paper_survey_agent,
