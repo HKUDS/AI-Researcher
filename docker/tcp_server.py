@@ -6,6 +6,7 @@ import json
 import math
 import os
 import select
+import shlex
 import signal
 import socket
 import subprocess
@@ -177,12 +178,24 @@ def handle_connection(conn, workplace, default_timeout, prepare_command=None, st
         conn.sendall(json.dumps(response).encode() + (b"\n" if stream else b""))
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--workplace", default="/workplace")
+    parser.add_argument("--conda_path", help="Activate the autogpt environment from this Conda installation")
     parser.add_argument("--port", type=int, default=8000)
-    args = parser.parse_args()
-    serve(args.port, args.workplace)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    prepare_command = None
+    if args.conda_path:
+        profile = shlex.quote(os.path.join(args.conda_path, "etc", "profile.d", "conda.sh"))
+
+        def prepare_command(command):
+            return f"source {profile} && conda activate autogpt || exit $?\n{command}"
+
+    serve(args.port, args.workplace, prepare_command=prepare_command)
 
 
 if __name__ == "__main__":

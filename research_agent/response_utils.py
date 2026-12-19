@@ -3,9 +3,48 @@
 import json
 import logging
 import re
+from collections.abc import Mapping
+from inspect import isawaitable, iscoroutine
 
 logger = logging.getLogger(__name__)
 JSON_FENCE = re.compile(r"```(?:json)?\s*\n?(.*?)```", re.IGNORECASE | re.DOTALL)
+
+
+def response_field(value, field, default=None):
+    if isinstance(value, Mapping):
+        return value.get(field, default)
+    return getattr(value, field, default)
+
+
+def message_tool_calls(message):
+    return response_field(message, "tool_calls") or []
+
+
+async def resolve_completion(response):
+    """Await the client request and one additional awaitable returned by a wrapper."""
+    for _ in range(2):
+        if not isawaitable(response):
+            break
+        response = await response
+    return response
+
+
+def first_completion_choice(response, *, synchronous=False):
+    """Read the first choice from a completed, non-streaming chat request."""
+    if isawaitable(response):
+        if iscoroutine(response):
+            response.close()
+        if synchronous:
+            raise TypeError("Completion client returned an awaitable. Use a synchronous client or the async agent API.")
+        raise TypeError("Completion client returned an unresolved awaitable. Await the request inside the client wrapper.")
+    if response is None:
+        return None
+    choices = response_field(response, "choices", ...)
+    if choices is None:
+        return None
+    if not isinstance(choices, (list, tuple)):
+        raise TypeError("Completion client must return a chat response with a choices list. Check the client and disable streaming.")
+    return choices[0] if choices else None
 
 
 def parse_json_object(value, *, context, allow_embedded=False):
@@ -44,13 +83,13 @@ def parse_json_object(value, *, context, allow_embedded=False):
 def response_text(messages, *, agent, notes=None):
     """Return the latest answer or describe the missing result for the next agent."""
     for message in reversed(messages):
-        role = message.get("role")
+        role = response_field(message, "role")
         if role in {"user", "error"}:
             break
-        content = message.get("content")
+        content = response_field(message, "content")
         is_answer = (
-            (role == "assistant" and not message.get("tool_calls"))
-            or (role == "tool" and message.get("name") in {"case_resolved", "case_not_resolved"})
+            (role == "assistant" and not message_tool_calls(message))
+            or (role == "tool" and response_field(message, "name") in {"case_resolved", "case_not_resolved"})
         )
         if is_answer and isinstance(content, str) and content.strip():
             if not content.startswith("[Tool Call Error]"):

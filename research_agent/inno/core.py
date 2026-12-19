@@ -2,6 +2,7 @@
 import copy
 import json
 from collections import defaultdict
+from collections.abc import Mapping
 from typing import List, Callable, Union
 from datetime import datetime
 # Local imports
@@ -31,7 +32,13 @@ from tenacity import (
     RetryCallState
 )
 from openai import AsyncOpenAI
-from research_agent.response_utils import parse_json_object
+from research_agent.response_utils import (
+    first_completion_choice,
+    message_tool_calls,
+    parse_json_object,
+    resolve_completion,
+    response_field,
+)
 from research_agent.constant import  API_BASE_URL, NOT_SUPPORT_SENDER, MUST_ADD_USER, NOT_SUPPORT_FN_CALL, NOT_USE_FN_CALL
 from research_agent.inno.fn_call_converter import convert_tools_to_description, convert_non_fncall_messages_to_fncall_messages, SYSTEM_PROMPT_SUFFIX_TEMPLATE, convert_fn_messages_to_non_fn_messages, interleave_user_into_messages
 from research_agent.inno.memory.utils import encode_string_by_tiktoken, decode_tokens_by_tiktoken
@@ -80,6 +87,37 @@ def should_retry_error(retry_state: RetryCallState):
     ])
 __CTX_VARS_NAME__ = "context_variables"
 logger = LoggerManager.get_logger()
+
+
+def _history_message(message, sender):
+    if isinstance(message, Mapping):
+        serialized = dict(message)
+    elif callable(model_dump_json := getattr(message, "model_dump_json", None)):
+        serialized = json.loads(model_dump_json())
+    else:
+        serialized = {"role": response_field(message, "role", "assistant"), "content": response_field(message, "content")}
+    calls = message_tool_calls(serialized) or message_tool_calls(message)
+    if calls:
+        serialized["tool_calls"] = []
+        for call in calls:
+            function = response_field(call, "function")
+            if isinstance(call, Mapping) and isinstance(function, Mapping):
+                serialized["tool_calls"].append(call)
+            else:
+                serialized["tool_calls"].append({
+                    "id": response_field(call, "id"),
+                    "type": response_field(call, "type", "function"),
+                    "function": {
+                        "name": response_field(function, "name"),
+                        "arguments": response_field(function, "arguments"),
+                    },
+                })
+    serialized.setdefault("role", "assistant")
+    serialized.setdefault("content", None)
+    serialized["sender"] = sender
+    return serialized
+
+
 def truncate_message(message: str) -> str:
     """按比例截断消息"""
     if not message:
@@ -190,20 +228,23 @@ class MetaChain:
             messages=[], agent=None, context_variables={})
         
         for tool_call in tool_calls:
-            name = tool_call.function.name
+            function = response_field(tool_call, "function")
+            name = response_field(function, "name")
+            call_id = response_field(tool_call, "id")
             # handle missing tool case, skip to next tool
             if name not in function_map:
                 self.logger.info(f"Tool {name} not found in function map.", title="Tool Call Error", color="red")
                 partial_response.messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": tool_call.id,
+                        "tool_call_id": call_id,
                         "name": name,
                         "content": f"[Tool Call Error] Error: Tool {name} not found.",
                     }
                 )
                 continue
-            args = parse_json_object(tool_call.function.arguments, context=f"Tool {name} arguments")
+            arguments = response_field(function, "arguments")
+            args = parse_json_object(arguments, context=f"Tool {name} arguments")
             
             func = function_map[name]
             try:
@@ -217,7 +258,7 @@ class MetaChain:
                 partial_response.messages.append(
                     {
                         "role": "tool",
-                        "tool_call_id": tool_call.id,
+                        "tool_call_id": call_id,
                         "name": name,
                         "content": f"[Tool Call Error] The execution of tool {name} failed. Error: {e}",
                     }
@@ -230,20 +271,20 @@ class MetaChain:
             partial_response.messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tool_call.id,
+                    "tool_call_id": call_id,
                     "name": name,
                     "content": result.value,
                 }
             )
             self.logger.pretty_print_messages(partial_response.messages[-1])
             if result.image: 
-                assert handle_mm_func, f"handle_mm_func is not provided, but an image is returned by tool call {name}({tool_call.function.arguments})"
+                assert handle_mm_func, f"handle_mm_func is not provided, but an image is returned by tool call {name}({arguments})"
                 partial_response.messages.append(
                 {
                     "role": "user",
                     "content": [
                     # {"type":"text", "text":f"After take last action `{name}({tool_call.function.arguments})`, the image of current page is shown below. Please take next action based on the image, the current state of the page as well as previous actions and observations."},
-                    {"type":"text", "text":handle_mm_func(name, tool_call.function.arguments)},
+                    {"type":"text", "text":handle_mm_func(name, arguments)},
                     {
                     "type":"image_url",
                         "image_url":{
@@ -300,31 +341,23 @@ class MetaChain:
                 stream=stream,
                 debug=debug,
             )
-            message: Message = completion.choices[0].message if completion and completion.choices else None
+            choice = first_completion_choice(completion, synchronous=True)
+            message = response_field(choice, "message")
             if message is None:
                 self.logger.info("Model returned no message.", title="End Turn", color="yellow")
                 break
-            message.sender = active_agent.name
-            # debug_print(debug, "Received completion:", message.model_dump_json(indent=4), log_path=log_path, title="Received Completion", color="blue")
+            message = _history_message(message, active_agent.name)
             self.logger.pretty_print_messages(message)
-            history.append(
-                json.loads(message.model_dump_json())
-            )  # to avoid OpenAI types (?)
+            history.append(message)
 
-            if not message.tool_calls or not execute_tools:
+            tool_calls = message_tool_calls(message)
+            if not tool_calls or not execute_tools:
                 self.logger.info("Ending turn.", title="End Turn", color="red")
                 break
-            # if (message.tool_calls and message.tool_calls[0].function.name == "case_resolved") or not execute_tools:
-            #     debug_print(debug, "Ending turn.", log_path=log_path, title="End Turn", color="red")
-            #     break
-
             # handle function calls, updating context_variables, and switching agents
-            if message.tool_calls:
-                partial_response = self.handle_tool_calls(
-                    message.tool_calls, active_agent.functions, context_variables, debug, handle_mm_func=active_agent.handle_mm_func
-                )
-            else:
-                partial_response = Response(messages=[message])
+            partial_response = self.handle_tool_calls(
+                tool_calls, active_agent.functions, context_variables, debug, handle_mm_func=active_agent.handle_mm_func
+            )
             history.extend(partial_response.messages)
             context_variables.update(partial_response.context_variables)
             if partial_response.agent:
@@ -397,7 +430,7 @@ class MetaChain:
 
             if tools and create_params['model'].startswith("gpt"):
                 create_params["parallel_tool_calls"] = agent.parallel_tool_calls
-            completion_response = await acompletion(**create_params)
+            completion_response = await resolve_completion(acompletion(**create_params))
         elif create_model in NOT_USE_FN_CALL:
             assert agent.tool_choice == "required", f"Non-function calling mode MUST use tool_choice = 'required' rather than {agent.tool_choice}"
             last_content = messages[-1].get("content") or ""
@@ -431,13 +464,20 @@ class MetaChain:
                 "stream": stream,
                 "base_url": API_BASE_URL,
             }
-            completion_response = await acompletion(**create_params)
-            if not completion_response or not completion_response.choices or completion_response.choices[0].message is None:
+            completion_response = await resolve_completion(acompletion(**create_params))
+            choice = first_completion_choice(completion_response)
+            message = response_field(choice, "message")
+            if message is None:
                 return completion_response
-            last_message = [{"role": "assistant", "content": completion_response.choices[0].message.content}]
-            converted_message = convert_non_fncall_messages_to_fncall_messages(last_message, tools)
-            converted_tool_calls = [ChatCompletionMessageToolCall(**tool_call) for tool_call in converted_message[0].get("tool_calls") or []]
-            completion_response.choices[0].message = litellmMessage(content = converted_message[0]["content"], role = "assistant", tool_calls = converted_tool_calls)
+            last_message = [{"role": "assistant", "content": response_field(message, "content")}]
+            converted_message, = convert_non_fncall_messages_to_fncall_messages(last_message, tools)
+            if isinstance(choice, dict):
+                choice["message"] = converted_message
+            else:
+                choice.message = litellmMessage(
+                    content=converted_message["content"], role="assistant",
+                    tool_calls=[ChatCompletionMessageToolCall(**call) for call in message_tool_calls(converted_message)],
+                )
         # response = await client.chat.completions.create(**create_params)
         return completion_response
 
@@ -518,23 +558,21 @@ class MetaChain:
                     stream=stream,
                     debug=debug,
                 )
+                choice = first_completion_choice(completion_response)
+                message = response_field(choice, "message")
             except Exception as e:
                 self.logger.info(f"Error: {e}", title="Error", color="red")
                 history.append({"role": "error", "content": f"Error: {e}"})
                 break
-            message: Message = completion_response.choices[0].message if completion_response and completion_response.choices else None
             if message is None:
                 self.logger.info("Model returned no message.", title="End Turn", color="yellow")
                 break
-            message.sender = active_agent.name
-            # debug_print(debug, "Received completion:", message.model_dump_json(indent=4), log_path=log_path, title="Received Completion", color="blue")
+            message = _history_message(message, active_agent.name)
             self.logger.pretty_print_messages(message)
-            history.append(
-                json.loads(message.model_dump_json())
-            )  # to avoid OpenAI types (?)
+            history.append(message)
 
-            tool_calls = message.tool_calls
-            content = message.content
+            tool_calls = message_tool_calls(message)
+            content = message.get("content")
             if not execute_tools:
                 break
             if not tool_calls and (not content or isinstance(content, str) and not content.strip()):
@@ -565,7 +603,7 @@ class MetaChain:
             if (
                 tool_calls
                 and enter_agent.tool_choice == "required"
-                and tool_calls[0].function.name in {"case_resolved", "case_not_resolved"}
+                and partial_response.messages[0]["name"] in {"case_resolved", "case_not_resolved"}
             ):
                 result = partial_response.messages[0]
                 if not result["content"].startswith("[Tool Call Error]"):

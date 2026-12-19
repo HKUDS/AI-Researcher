@@ -183,14 +183,20 @@ def activate_conda(conda_path, command):
     return f"source {profile} && conda activate autogpt || exit $?\n{command}"
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--workplace", required=True)
-    args = parser.parse_args()
+    parser.add_argument("--workplace", default="/workplace")
+    parser.add_argument("--conda_path", default="/home/user/micromamba")
+    parser.add_argument("--port", type=int, default=12345)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
     serve(
-        12345,
+        args.port,
         os.path.join("/", args.workplace),
-        prepare_command=lambda command: activate_conda("/home/user/micromamba", command),
+        prepare_command=lambda command: activate_conda(args.conda_path, command),
         stream=False,
     )
 

@@ -24,10 +24,20 @@ Thank you for your interest in contributing to AI-Researcher! We welcome contrib
 - Improve installation or setup instructions
 - Report or fix bugs listed in [Issues](https://github.com/HKUDS/AI-Researcher/issues)
 
+## Local Checks
+
+From the repository root, install `ruff`, `pytest`, and `python-dotenv` in a Python 3.11 environment, then run the CI checks.
+
+```bash
+ruff check tests/
+ruff check --select E9,F63,F7,F82 research_agent paper_agent web_ai_researcher.py main_ai_researcher.py global_state.py
+pytest -v
+```
+
 ## Community
 
 - [Slack](https://join.slack.com/t/ai-researchergroup/shared_invite/zt-30y5a070k-C0ajQt1zmVczFnfGkIicvA)
-- [Discord](https://discord.gg/zBNYTk5q2g)
+- [HKUDS community hub for WeChat and Feishu groups](https://github.com/HKUDS/.github/blob/main/profile/README.md)
 - [GitHub Issues](https://github.com/HKUDS/AI-Researcher/issues)
 
 Before starting large features, please open an issue to discuss your idea with the maintainers.

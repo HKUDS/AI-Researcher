@@ -4,6 +4,8 @@ import subprocess
 from configparser import ConfigParser
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS_ILLEGAL = re.compile(r'[:*?"<>|\\\x00-\x1f]')
 SECRET_PATTERN = r"(sk-proj-|ghp_|github_pat_|AIzaSy)[A-Za-z0-9_-]{20,}"
@@ -25,10 +27,11 @@ def test_changelog_exists():
     assert (ROOT / "CHANGELOG.md").is_file()
 
 
-def test_readme_has_no_expired_discord_links():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize("filename", ["README.md", "CONTRIBUTING.md"])
+def test_docs_have_no_expired_discord_links(filename):
+    document = (ROOT / filename).read_text(encoding="utf-8")
     for invite in ("zBNYTk5q2g", "ghSnKGkq"):
-        assert f"discord.gg/{invite}" not in readme
+        assert f"discord.gg/{invite}" not in document
 
 
 def test_tracked_paths_use_windows_safe_characters():

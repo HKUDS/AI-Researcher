@@ -1,23 +1,18 @@
 """Start the streaming TCP server in a Conda workplace."""
 
-import argparse
 import os
 import sys
 from pathlib import Path
 
 if __package__:
-    from ..tcp_server import activate_conda, serve
+    from ..tcp_server import activate_conda, parse_args, serve
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from tcp_server import activate_conda, serve
+    from tcp_server import activate_conda, parse_args, serve
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--workplace", required=True)
-    parser.add_argument("--conda_path", required=True)
-    parser.add_argument("--port", type=int, required=True)
-    args = parser.parse_args()
+def main(argv=None):
+    args = parse_args(argv)
     serve(
         args.port,
         os.path.join("/", args.workplace),
