@@ -8,6 +8,7 @@ import asyncio
 from typing import Optional
 import datetime
 import global_state
+from research_agent.response_utils import first_completion_choice, resolve_completion, response_field
 
 def count_tokens(text: str, model: str = "gpt-4") -> int:
     try:
@@ -43,13 +44,17 @@ class GPTClient:
     )
     async def _get_response(self, messages: list, temperature: float, max_tokens: int) -> Optional[str]:
         try:
-            completion = await self.client.chat.completions.create(
+            completion = await resolve_completion(self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
                 # temperature=temperature,
                 # max_tokens=max_tokens
-            )
-            return completion.choices[0].message.content
+            ))
+            choice = first_completion_choice(completion)
+            content = response_field(response_field(choice, "message"), "content")
+            if content is not None and not isinstance(content, str):
+                raise TypeError("Paper Agent expected text content from the chat completion. Check the client's response format.")
+            return content
         except Exception as e:
             print(f"Error in API call: {str(e)}")
             raise
@@ -147,7 +152,7 @@ class GPTClient:
                     response = await self._get_response(messages, temperature, max_tokens)
 
                     # ✅ Log the output
-                    log_message("Assistant Message", datetime.datetime.now(), f"Paper Agent: {response.strip()}")
+                    log_message("Assistant Message", datetime.datetime.now(), f"Paper Agent: {(response or '').strip()}")
 
                     return response
 

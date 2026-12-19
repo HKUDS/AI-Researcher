@@ -4,7 +4,7 @@ from research_agent.inno.workflow.flowcache import FlowModule, ToolModule, Agent
 from research_agent.inno.tools.inno_tools.paper_search import get_arxiv_paper_meta
 from research_agent.inno.tools.inno_tools.code_search import search_github_repos, search_github_code
 from research_agent.inno.agents.inno_agent.plan_agent import get_coding_plan_agent
-from research_agent.inno.agents.inno_agent.prepare_agent import get_prepare_agent
+from research_agent.inno.agents.inno_agent.prepare_agent import get_prepare_agent, validated_reference_codebases
 from research_agent.inno.agents.inno_agent.ml_agent import get_ml_agent
 from research_agent.inno.agents.inno_agent.judge_agent import get_judge_agent
 from research_agent.inno.agents.inno_agent.survey_agent import get_survey_agent
@@ -48,6 +48,7 @@ def get_args():
 
 class EvalMetadata(BaseModel):
     source_papers: List[dict] = Field(description="the list of source papers")
+    reference_codebases: List[str] = Field(default_factory=list)
     task_instructions: str = Field(description="the task instructions")
     date: str = Field(description="the date", pattern="^\d{4}-\d{2}-\d{2}$")  # YYYY-MM-DD format
     date_limit: str = Field(description="the date limit", pattern="^\d{4}-\d{2}-\d{2}$")  # YYYY-MM-DD format
@@ -63,7 +64,13 @@ def load_instance(instance_path, task_level) -> Dict:
     else:
         date = meta["published"].strftime("%Y-%m-%d")
 
-    return EvalMetadata(source_papers=source_papers, task_instructions=task_instructions, date=date, date_limit=date).model_dump()
+    return EvalMetadata(
+        source_papers=source_papers,
+        reference_codebases=validated_reference_codebases(eval_instance.get("reference_codebases")),
+        task_instructions=task_instructions,
+        date=date,
+        date_limit=date,
+    ).model_dump()
 
 def github_search(metadata: Dict) -> str:
     github_result = ""
@@ -92,6 +99,11 @@ class InnoFlow(FlowModule):
             "working_dir": workplace_name, # TODO: change to the codebase path
             "date_limit": metadata["date_limit"],
         }
+        repositories = validated_reference_codebases(
+            kwargs.get("reference_codebases"), metadata.get("reference_codebases")
+        )
+        if repositories:
+            context_variables["reference_codebases"] = repositories
 
         github_result = self.git_search({"metadata": metadata})
         data_module = importlib.import_module(f"benchmark.process.dataset_candidate.{category}.metaprompt")

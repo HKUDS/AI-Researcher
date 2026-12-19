@@ -1,16 +1,44 @@
-import requests
-from typing import Optional, List, Dict
-from research_agent.inno.tools.github_client import GitHubSearcher
-from research_agent.inno.registry import register_tool
-from research_agent.constant import GITHUB_AI_TOKEN
 import json
+from calendar import monthrange
+from datetime import date, timedelta
+from typing import Dict, List, Optional
+from urllib.parse import quote
+
+import requests
 from tenacity import (
     retry,
+    retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
-    retry_if_exception_type
 )
-from urllib.parse import quote
+
+from research_agent.constant import GITHUB_AI_TOKEN
+from research_agent.inno.registry import register_tool
+from research_agent.inno.tools.github_client import GitHubSearcher
+
+
+def _search_repository_items(query, limit):
+    items = []
+    per_page = 10
+    page = 1
+    encoded_query = quote(query)
+    headers = {
+        "Authorization": f"token {GITHUB_AI_TOKEN}",
+        "Accept": "application/vnd.github.v3+json",
+    }
+
+    while len(items) < limit:
+        url = f"https://api.github.com/search/repositories?q={encoded_query}&per_page={per_page}&page={page}"
+        response = requests.get(url, headers=headers)
+        if response.status_code != 200:
+            raise Exception(f"GitHub API request failed with status code {response.status_code}: {response.text}")
+        page_items = response.json().get("items", [])
+        items.extend(page_items)
+        if len(page_items) < per_page:
+            break
+        page += 1
+    return items[:limit]
+
 
 @retry(
     stop=stop_after_attempt(3),
@@ -21,74 +49,56 @@ from urllib.parse import quote
     ))
 )
 @register_tool("search_github_repos")
-def search_github_repos(context_variables, query, limit=5):
+def search_github_repos(context_variables, query, limit=5, min_stars: int = 10, max_age_years: int = 3):
     """
     Search GitHub public repositories based on a keyword.
 
     :param query: The query to search for in repository names or descriptions.
     :param limit: The total number of repositories to return.
-    :return: A list of dictionaries containing repository details, limited to the specified number.
+    :param min_stars: Minimum star count. Use zero to disable the threshold.
+    :param max_age_years: Maximum time since creation at date_limit. Use zero to disable the age limit.
+    :return: Formatted repository details, with a note if the quality filters had to be relaxed.
     """
     date_limit = context_variables.get("date_limit")
     assert date_limit, "Date limit is required"
 
-    exclude_users = ["lucidrains"]
-    if exclude_users:
-        # 将排除用户列表转换为GitHub搜索语法
-        exclude_query = ' '.join([f'-user:{user}' for user in exclude_users])
-        query = f"{query} {exclude_query}"
-
-    repos = []
-    per_page = 10
-    page = 1
-    while len(repos) < limit:
-        date_query = f"{query} created:<{date_limit}"
-        encoded_query = quote(date_query)
-        url = f'https://api.github.com/search/repositories?q={encoded_query}&per_page={per_page}&page={page}'
-
-        headers = {
-            'Authorization': f'token {GITHUB_AI_TOKEN}',
-            'Accept': 'application/vnd.github.v3+json'
-        }
-
-        response = requests.get(url, headers=headers)
-
-        if response.status_code == 200:
-            items = response.json().get('items', [])
-            for item in items:
-                formatted_repo = {
-                    "name": f"{item['owner']['login']}/{item['name']}",
-                    "author": item['owner']['login'],
-                    "description": item['description'],
-                    "link": item['html_url'], 
-                    "stars": item['stargazers_count'], 
-                    "created_at": item['created_at'], 
-                    "language": item['language']
-                }
-                # print(item)
-                repos.append(formatted_repo)
-                if len(repos) >= limit:
-                    break
-
-            if len(items) < per_page:  # Stop if there are no more repos to fetch
-                break
-            page += 1
-        else:
-            raise Exception(f"GitHub API request failed with status code {response.status_code}: {response.text}")
-
+    if min_stars < 0 or max_age_years < 0:
+        raise ValueError("GitHub search quality thresholds must be non-negative.")
+    query = f"{query} -user:lucidrains"
+    fallback_query = f"{query} created:<{date_limit}"
     return_str = f"The results of searching {query} on GitHub: \n"
+    if limit <= 0:
+        return return_str
+
+    strict_query = fallback_query
+    if max_age_years:
+        cutoff = date.fromisoformat(str(date_limit))
+        year = max(1, cutoff.year - max_age_years)
+        day = min(cutoff.day, monthrange(year, cutoff.month)[1])
+        oldest = cutoff.replace(year=year, day=day)
+        newest = cutoff - timedelta(days=1)
+        strict_query = f"{query} created:{oldest}..{newest}"
+    if min_stars:
+        strict_query += f" stars:>={min_stars}"
+
+    repos = _search_repository_items(strict_query, limit)
+    if not repos and strict_query != fallback_query:
+        return_str += "No repositories met the quality filters. Showing results without the star and age filters.\n"
+        repos = _search_repository_items(fallback_query, limit)
 
     for repo in repos:
         return_str += f"""
-        Name: {repo['name']}
+        Name: {repo['owner']['login']}/{repo['name']}
         Description: {repo['description']}
-        Link: {repo['link']}
-        Stars: {repo['stars']}
+        Link: {repo['html_url']}
+        Stars: {repo['stargazers_count']}
         Created at: {repo['created_at']}
         Language: {repo['language']}
         """
 
     return return_str
+
+
 @register_tool("search_github_code")
 def search_github_code(repo_owner: str, 
                       repo_name: str, 

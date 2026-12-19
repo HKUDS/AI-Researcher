@@ -13,7 +13,7 @@ from typing import Iterable
 
 from litellm import ChatCompletionToolParam
 
-from research_agent.response_utils import parse_json_object
+from research_agent.response_utils import message_tool_calls, parse_json_object
 
 class FunctionCallConversionError(Exception):
     """Exception raised when FunctionCallingConverter failed to convert a non-function call message to a function call message.
@@ -434,13 +434,14 @@ def convert_fncall_messages_to_non_fncall_messages(
         # - 3.1 no change if no function call
         # - 3.2 change if function call
         elif role == 'assistant':
-            if message.get('tool_calls'):
-                if len(message['tool_calls']) != 1:
+            tool_calls = message_tool_calls(message)
+            if tool_calls:
+                if len(tool_calls) != 1:
                     raise FunctionCallConversionError(
-                        f'Expected exactly one tool call in the message. More than one tool call is not supported. But got {len(message["tool_calls"])} tool calls. Content: {content}'
+                        f'Expected exactly one tool call in the message. Got {len(tool_calls)} tool calls. Content: {content}'
                     )
                 try:
-                    tool_content = convert_tool_call_to_string(message['tool_calls'][0])
+                    tool_content = convert_tool_call_to_string(tool_calls[0])
                 except FunctionCallConversionError as e:
                     raise FunctionCallConversionError("Failed to convert tool call to text.") from e
                 if isinstance(content, str):
@@ -772,9 +773,10 @@ def convert_from_multiple_tool_calls_to_single_tool_call_messages(
     for message in messages:
         role, content = message['role'], message['content']
         if role == 'assistant':
-            if message.get('tool_calls') and len(message['tool_calls']) > 1:
+            tool_calls = message_tool_calls(message)
+            if len(tool_calls) > 1:
                 # handle multiple tool calls by breaking them into multiple messages
-                for i, tool_call in enumerate(message['tool_calls']):
+                for i, tool_call in enumerate(tool_calls):
                     pending_tool_calls[tool_call['id']] = {
                         'role': 'assistant',
                         'content': content if i == 0 else '',
@@ -822,7 +824,7 @@ def convert_fn_messages_to_non_fn_messages(messages: list[dict]) -> list[dict]:
             else:
                 new_messages.append({"role": "assistant", "content": result})
         elif role == "assistant":
-            for tool_call in message.get("tool_calls") or []:
+            for tool_call in message_tool_calls(message):
                 function = tool_call["function"]
                 content = f"{content}\nI want to use the tool named {function['name']}, with the following arguments: {function.get('arguments')}.\n"
             new_messages.append({"role": role, "content": content})
