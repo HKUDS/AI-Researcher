@@ -68,20 +68,19 @@ Welcome to **AI-Researcher**🤗 AI-Researcher introduces a revolutionary breakt
 
 ## 📰 News
 
-- **2026-12-21** ⚡ **Lighter installs and multi-provider LLMs** — Updated dependencies, moved heavyweight tools to optional extras, and added support for hosted providers and local OpenAI-compatible models such as gpt-oss. [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
-- **2026-12-19** 🚀 **v0.2.5 release — community PRs, search quality-gate & runtime guards** — Merged community fixes for `CONTRIBUTING.md` / QR rendering ([#95](https://github.com/HKUDS/AI-Researcher/pull/95)) and the FSQ example ([#86](https://github.com/HKUDS/AI-Researcher/pull/86)); added GitHub search quality-gate with fallback ([#50](https://github.com/HKUDS/AI-Researcher/issues/50)), unified `tcp_server.py` CLI flags ([#18](https://github.com/HKUDS/AI-Researcher/issues/18)), and hardened `tool_calls` / coroutine response handling ([#43](https://github.com/HKUDS/AI-Researcher/issues/43) · [#25](https://github.com/HKUDS/AI-Researcher/issues/25)).
-- **2026-12-18** 🔧 **Core reliability fixes** — Preserved Survey Agent notes on empty responses, added command deadlines and trace logs, fixed WebUI runs that stalled, and removed machine-specific paths. [#61](https://github.com/HKUDS/AI-Researcher/issues/61) · [#62](https://github.com/HKUDS/AI-Researcher/issues/62) · [#84](https://github.com/HKUDS/AI-Researcher/issues/84) · [#28](https://github.com/HKUDS/AI-Researcher/issues/28)
-- **2026-12-18** 🛠️ **Repository hygiene, CI baseline & license** — Added root MIT LICENSE, GitHub Actions CI (`ruff`, `pytest`, and repo hygiene checks), starter regression tests, `CHANGELOG.md`, issue/PR templates, and cleaned up expired Discord links. [#68](https://github.com/HKUDS/AI-Researcher/issues/68) · [#94](https://github.com/HKUDS/AI-Researcher/issues/94) · [#26](https://github.com/HKUDS/AI-Researcher/issues/26)
-- **2026-11-23** 🔧 **Local startup, Windows checkout & credential cleanup** — Fixed root `.env` loading, Windows-safe template filenames, terminal output encoding, and removed hardcoded credentials from source. [#103](https://github.com/HKUDS/AI-Researcher/pull/103) · [#85](https://github.com/HKUDS/AI-Researcher/issues/85) · [#87](https://github.com/HKUDS/AI-Researcher/issues/87)
+- **2026-12-19** 🚀 **[v0.2.5](https://github.com/HKUDS/AI-Researcher/releases/tag/v0.2.5)** — Added GitHub Actions CI (`ruff`, `pytest`, 60 offline tests) and MIT `LICENSE`, merged community fixes ([#95](https://github.com/HKUDS/AI-Researcher/pull/95) · [#86](https://github.com/HKUDS/AI-Researcher/pull/86)), and resolved core runtime bugs including empty-response handling, command timeouts, WebUI hangs, TCP server CLI flags, and GitHub search quality-gate filtering ([#104](https://github.com/HKUDS/AI-Researcher/pull/104) · [#105](https://github.com/HKUDS/AI-Researcher/pull/105) · [#106](https://github.com/HKUDS/AI-Researcher/pull/106)).
 
 <details>
 <summary>Earlier news</summary>
 
+- **2026-11-23** 🔧 **Local startup, Windows checkout & credential cleanup** — Fixed root `.env` loading, Windows-safe template filenames, terminal output encoding, and removed hardcoded credentials from source ([#103](https://github.com/HKUDS/AI-Researcher/pull/103)).
 - **2025-09** 🎯 **NeurIPS 2025 Spotlight** — AI-Researcher was accepted as a Spotlight paper at NeurIPS 2025.
 - **2025-05** 🎉 **Major release** — Released the [research paper](https://arxiv.org/abs/2505.18705), [benchmark suite](https://autoresearcher.github.io/leaderboard), and web UI.
 - **2025-03-04** 🚀 **Launch** — Released the AI-Researcher framework, datasets, and benchmark construction pipeline.
 
 </details>
+
+*Detailed per-PR changes are tracked in [`CHANGELOG.md`](./CHANGELOG.md).*
 
 <span id='table-of-contents'/>
 
