@@ -404,13 +404,26 @@ MODULE_DESCRIPTIONS = {
 
 # 默认环境变量模板
 DEFAULT_ENV_TEMPLATE = """#===========================================
-# MODEL & API 
-# (See https://docs.camel-ai.org/key_modules/models.html#)
+# MODEL & API (see .env.template for all presets)
 #===========================================
 
+# LLM_PROVIDER=openai
+# COMPLETION_MODEL=gpt-4o-2024-08-06
+# CHEEP_MODEL=gpt-4o-mini-2024-07-18
+# EMBEDDING_MODEL=text-embedding-3-small
+# LLM_API_KEY=
+# API_BASE_URL=http://127.0.0.1:8000/v1
+# OPENROUTER_API_KEY=
+# OPENROUTER_API_BASE=https://openrouter.ai/api/v1
+# ANTHROPIC_API_KEY=
+# GEMINI_API_KEY=
+# OLLAMA_API_BASE=http://localhost:11434
+# VLLM_API_BASE=http://localhost:8000/v1
+# DEEPSEEK_API_BASE=https://api.deepseek.com
+
 # OPENAI API (https://platform.openai.com/api-keys)
-OPENAI_API_KEY='Your_Key'
-# OPENAI_API_BASE_URL=""
+# OPENAI_API_KEY=
+# OPENAI_BASE_URL=
 
 # Azure OpenAI API
 # AZURE_OPENAI_BASE_URL=""
@@ -423,7 +436,7 @@ OPENAI_API_KEY='Your_Key'
 QWEN_API_KEY='Your_Key'
 
 # DeepSeek API (https://platform.deepseek.com/api_keys)
-DEEPSEEK_API_KEY='Your_Key'
+# DEEPSEEK_API_KEY=
 
 #===========================================
 # Tools & Services API
@@ -655,6 +668,9 @@ def is_api_related(key: str) -> bool:
     Returns:
         bool: 是否与API相关
     """
+    if key.upper() in {"LLM_PROVIDER", "COMPLETION_MODEL", "CHEEP_MODEL", "EMBEDDING_MODEL"}:
+        return True
+
     # API相关的关键词
     api_keywords = [
         "api",
@@ -697,6 +713,12 @@ def get_api_guide(key: str) -> str:
     key_lower = key.lower()
     if "openai" in key_lower:
         return "https://platform.openai.com/api-keys"
+    elif "openrouter" in key_lower:
+        return "https://openrouter.ai/keys"
+    elif "anthropic" in key_lower:
+        return "https://console.anthropic.com/settings/keys"
+    elif "gemini" in key_lower:
+        return "https://aistudio.google.com/app/apikey"
     elif "qwen" in key_lower or "dashscope" in key_lower:
         return "https://help.aliyun.com/zh/model-studio/developer-reference/get-api-key"
     elif "deepseek" in key_lower:
@@ -1341,7 +1363,7 @@ def create_ui():
                                     # 环境变量表格 - 设置为可交互以直接编辑
                                     gr.Markdown("""
                                     <div style="background-color: #e7f3fe; border-left: 6px solid #2196F3; padding: 10px; margin: 15px 0; border-radius: 4px;">
-                                      <strong>Tip:</strong> Please make sure to run cp .env_template .env to create a local .env file, and flexibly configure the required environment variables according to the running module
+                                      Copy <code>.env.template</code> to <code>.env</code> for provider examples, or add your model and API settings here.
                                     </div>
                                     """)
 

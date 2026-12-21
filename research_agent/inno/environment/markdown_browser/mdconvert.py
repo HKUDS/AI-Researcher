@@ -14,13 +14,8 @@ import tempfile
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import parse_qs, quote, unquote, urlparse, urlunparse
 
-import mammoth
 import markdownify
 import pandas as pd
-import pdfminer
-import pdfminer.high_level
-import pptx
-from docling.document_converter import DocumentConverter as DocLingDocumentConverter
 
 # File-format detection
 import puremagic
@@ -34,7 +29,7 @@ try:
 
     IS_AUDIO_TRANSCRIPTION_CAPABLE = True
 except ModuleNotFoundError:
-    pass
+    IS_AUDIO_TRANSCRIPTION_CAPABLE = False
 
 # Optional YouTube transcription support
 try:
@@ -42,7 +37,7 @@ try:
 
     IS_YOUTUBE_TRANSCRIPT_CAPABLE = True
 except ModuleNotFoundError:
-    pass
+    IS_YOUTUBE_TRANSCRIPT_CAPABLE = False
 
 
 class _CustomMarkdownify(markdownify.MarkdownConverter):
@@ -440,12 +435,13 @@ class PdfConverter(DocumentConverter):
         extension = kwargs.get("file_extension", "")
         if extension.lower() != ".pdf":
             return None
+        from docling.document_converter import DocumentConverter as DocLingDocumentConverter
+
         converter = DocLingDocumentConverter()
         result = converter.convert(local_path)
         text_content = result.document.export_to_markdown()
         return DocumentConverterResult(
             title=None,
-            # text_content=pdfminer.high_level.extract_text(local_path),
             text_content=text_content
         )
 
@@ -460,6 +456,7 @@ class DocxConverter(HtmlConverter):
         extension = kwargs.get("file_extension", "")
         if extension.lower() != ".docx":
             return None
+        import mammoth
 
         result = None
         with open(local_path, "rb") as docx_file:
@@ -504,10 +501,11 @@ class PptxConverter(HtmlConverter):
         extension = kwargs.get("file_extension", "")
         if extension.lower() != ".pptx":
             return None
+        from pptx import Presentation
 
         md_content = ""
 
-        presentation = pptx.Presentation(local_path)
+        presentation = Presentation(local_path)
         slide_num = 0
         for slide in presentation.slides:
             slide_num += 1
@@ -567,15 +565,19 @@ class PptxConverter(HtmlConverter):
         )
 
     def _is_picture(self, shape):
-        if shape.shape_type == pptx.enum.shapes.MSO_SHAPE_TYPE.PICTURE:
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
             return True
-        if shape.shape_type == pptx.enum.shapes.MSO_SHAPE_TYPE.PLACEHOLDER:
+        if shape.shape_type == MSO_SHAPE_TYPE.PLACEHOLDER:
             if hasattr(shape, "image"):
                 return True
         return False
 
     def _is_table(self, shape):
-        if shape.shape_type == pptx.enum.shapes.MSO_SHAPE_TYPE.TABLE:
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+        if shape.shape_type == MSO_SHAPE_TYPE.TABLE:
             return True
         return False
 

@@ -4,6 +4,14 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 ## [Unreleased]
 
+### Added
+
+- Added research-agent configuration for OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Ollama, vLLM, and custom OpenAI-compatible endpoints. [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
+
+### Changed
+
+- Updated dependency constraints and moved browser, media, WebUI, retrieval, and development dependencies into optional extras.
+
 ## [0.2.5] - 2026-12-19
 
 ### Added

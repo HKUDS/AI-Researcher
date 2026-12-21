@@ -1,7 +1,9 @@
 from typing import Dict
 import json
-from research_agent.inno.workflow import Graph
+import os
+from research_agent.inno.workflow.flowgraph import Graph
 from litellm import completion
+from research_agent.llm_config import DEFAULT_COMPLETION_MODEL, build_completion_kwargs
 from research_agent.response_utils import parse_json_object
 
 def transfer_fschema_to_dict(fschema: Dict) -> Dict:
@@ -84,7 +86,10 @@ You should complete the workflow graph in the following way:
             "strict": True
         }
     }
-    response = completion(model='gpt-4o-2024-08-06', messages=messages, response_format=response_format)
+    model = os.getenv("CHEEP_MODEL") or os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
+    response = completion(**build_completion_kwargs(
+        model, extra_kwargs={"messages": messages, "response_format": response_format}
+    ))
     result = parse_json_object(response.choices[0].message.content, context="Workflow designer")
     return workflow if result is None else result
 if __name__ == '__main__':

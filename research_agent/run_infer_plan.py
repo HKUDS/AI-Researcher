@@ -13,7 +13,8 @@ from research_agent.inno.tools.arxiv_source import download_arxiv_source_by_titl
 from research_agent.inno import MetaChain
 from tqdm import tqdm
 from pydantic import BaseModel, Field
-from research_agent.constant import DOCKER_WORKPLACE_NAME, COMPLETION_MODEL, CHEEP_MODEL
+from research_agent.constant import DOCKER_WORKPLACE_NAME, COMPLETION_MODEL
+from research_agent.llm_config import resolve_cheep_model
 from research_agent.inno.util import single_select_menu
 from research_agent.inno.environment.docker_env import DockerEnv, DockerConfig
 from research_agent.inno.environment.browser_env import BrowserEnv
@@ -86,13 +87,14 @@ class InnoFlow(FlowModule):
         super().__init__(cache_path, log_path, model)
         self.load_ins = ToolModule(load_instance, cache_path)
         self.git_search = ToolModule(github_search, cache_path)
-        self.prepare_agent = AgentModule(get_prepare_agent(model=CHEEP_MODEL, code_env=code_env), self.client, cache_path)
+        cheep_model = resolve_cheep_model()
+        self.prepare_agent = AgentModule(get_prepare_agent(model=cheep_model, code_env=code_env), self.client, cache_path)
         self.download_papaer = ToolModule(download_arxiv_source_by_title, cache_path)
-        self.coding_plan_agent = AgentModule(get_coding_plan_agent(model=CHEEP_MODEL, code_env=code_env), self.client, cache_path)
-        self.ml_agent = AgentModule(get_ml_agent(model=COMPLETION_MODEL, code_env=code_env), self.client, cache_path)
-        self.judge_agent = AgentModule(get_judge_agent(model=CHEEP_MODEL, code_env=code_env, web_env=web_env, file_env=file_env), self.client, cache_path)
-        self.survey_agent = AgentModule(get_survey_agent(model=CHEEP_MODEL, file_env=file_env, code_env=code_env), self.client, cache_path)
-        self.exp_analyser = AgentModule(get_exp_analyser_agent(model=CHEEP_MODEL, file_env=file_env, code_env=code_env), self.client, cache_path)
+        self.coding_plan_agent = AgentModule(get_coding_plan_agent(model=cheep_model, code_env=code_env), self.client, cache_path)
+        self.ml_agent = AgentModule(get_ml_agent(model=model, code_env=code_env), self.client, cache_path)
+        self.judge_agent = AgentModule(get_judge_agent(model=cheep_model, code_env=code_env, web_env=web_env, file_env=file_env), self.client, cache_path)
+        self.survey_agent = AgentModule(get_survey_agent(model=cheep_model, file_env=file_env, code_env=code_env), self.client, cache_path)
+        self.exp_analyser = AgentModule(get_exp_analyser_agent(model=cheep_model, file_env=file_env, code_env=code_env), self.client, cache_path)
     async def forward(self, instance_path: str, task_level: str, local_root: str, workplace_name: str, max_iter_times: int, category: str, ideas: str, references: str, *args, **kwargs):
         metadata = self.load_ins({"instance_path": instance_path, "task_level": task_level})
         context_variables = {
@@ -495,8 +497,9 @@ def main(args, ideas=None, references=None):
     if references is None:
         references = "\n".join(paper["reference"] for paper in eval_instance["source_papers"])
     instance_id = eval_instance["instance_id"]
-    local_root = os.path.join(os.getcwd(),"workplace_paper" , f"task_{instance_id}" + "_" + COMPLETION_MODEL.replace("/", "__"),  args.workplace_name)
-    container_name = args.container_name + "_" + instance_id + "_" + COMPLETION_MODEL.replace("/", "__")
+    model_path = args.model.replace("/", "__").replace(":", "_")
+    local_root = os.path.join(os.getcwd(),"workplace_paper" , f"task_{instance_id}" + "_" + model_path,  args.workplace_name)
+    container_name = args.container_name + "_" + instance_id + "_" + model_path
     os.makedirs(local_root, exist_ok=True)
     env_config = DockerConfig(container_name = container_name, 
                               workplace_name = args.workplace_name, 
@@ -509,7 +512,7 @@ def main(args, ideas=None, references=None):
     setup_dataset(args.category, code_env.local_workplace)
     web_env = BrowserEnv(browsergym_eval_env = None, local_root=env_config.local_root, workplace_name=env_config.workplace_name)
     file_env = RequestsMarkdownBrowser(viewport_size=1024 * 4, local_root=env_config.local_root, workplace_name=env_config.workplace_name, downloads_folder=os.path.join(env_config.local_root, env_config.workplace_name, "downloads"))
-    flow = InnoFlow(cache_path="cache_" + instance_id + "_" + COMPLETION_MODEL.replace("/", "__"), log_path="log_" + instance_id, code_env=code_env, web_env=web_env, file_env=file_env, model=args.model)
+    flow = InnoFlow(cache_path="cache_" + instance_id + "_" + model_path, log_path="log_" + instance_id, code_env=code_env, web_env=web_env, file_env=file_env, model=args.model)
     # ml_result = await flow(instance_path=instance_path)
     asyncio.run(flow(instance_path=args.instance_path, task_level=args.task_level, local_root=local_root, workplace_name=args.workplace_name, max_iter_times=args.max_iter_times, category=args.category, ideas = ideas, references = references))
     # print(judge_result)

@@ -2,6 +2,12 @@ import math
 import os
 from dotenv import load_dotenv
 import global_state
+from research_agent.llm_config import (
+    DEFAULT_COMPLETION_MODEL,
+    DEFAULT_EMBEDDING_MODEL,
+    resolve_cheep_model,
+    resolve_provider_config,
+)
 
 load_dotenv()  # 加载.env文件
 # utils: 
@@ -49,16 +55,18 @@ def command_timeout(value):
 
 COMMAND_TIMEOUT = command_timeout(os.getenv("COMMAND_TIMEOUT", "600"))
 
-COMPLETION_MODEL = os.getenv('COMPLETION_MODEL', "gpt-4o-2024-08-06") # gpt-4o-2024-08-06
-EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL', "text-embedding-3-small")
-CHEEP_MODEL = os.getenv('CHEEP_MODEL', "gpt-4o-mini-2024-07-18")
-# BASE_URL = os.getenv('BASE_URL', None)
+COMPLETION_MODEL = os.getenv('COMPLETION_MODEL') or DEFAULT_COMPLETION_MODEL
+EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL') or DEFAULT_EMBEDDING_MODEL
+CHEEP_MODEL = resolve_cheep_model()
+_llm_config = resolve_provider_config(COMPLETION_MODEL)
+LLM_PROVIDER = _llm_config.provider
+LLM_API_KEY = _llm_config.api_key
+API_BASE_URL = _llm_config.api_base
 
 # GPUS = os.getenv('GPUS', "all")
 GPUS = os.getenv('GPUS', None)
 
 FN_CALL = str_to_bool(os.getenv('FN_CALL', True))
-API_BASE_URL = os.getenv('API_BASE_URL', None)
 ADD_USER = str_to_bool(os.getenv('ADD_USER', False))
 
 NON_FN_CALL = str_to_bool(os.getenv('NON_FN_CALL', False))

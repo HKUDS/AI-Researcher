@@ -68,6 +68,7 @@ Welcome to **AI-Researcher**🤗 AI-Researcher introduces a revolutionary breakt
 
 ## 📰 News
 
+- **2026-12-21** ⚡ **Lighter installs and multi-provider LLMs** — Updated dependencies, moved heavyweight tools to optional extras, and added support for hosted providers and local OpenAI-compatible models such as gpt-oss. [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
 - **2026-12-19** 🚀 **v0.2.5 release — community PRs, search quality-gate & runtime guards** — Merged community fixes for `CONTRIBUTING.md` / QR rendering ([#95](https://github.com/HKUDS/AI-Researcher/pull/95)) and the FSQ example ([#86](https://github.com/HKUDS/AI-Researcher/pull/86)); added GitHub search quality-gate with fallback ([#50](https://github.com/HKUDS/AI-Researcher/issues/50)), unified `tcp_server.py` CLI flags ([#18](https://github.com/HKUDS/AI-Researcher/issues/18)), and hardened `tool_calls` / coroutine response handling ([#43](https://github.com/HKUDS/AI-Researcher/issues/43) · [#25](https://github.com/HKUDS/AI-Researcher/issues/25)).
 - **2026-12-18** 🔧 **Core reliability fixes** — Preserved Survey Agent notes on empty responses, added command deadlines and trace logs, fixed WebUI runs that stalled, and removed machine-specific paths. [#61](https://github.com/HKUDS/AI-Researcher/issues/61) · [#62](https://github.com/HKUDS/AI-Researcher/issues/62) · [#84](https://github.com/HKUDS/AI-Researcher/issues/84) · [#28](https://github.com/HKUDS/AI-Researcher/issues/28)
 - **2026-12-18** 🛠️ **Repository hygiene, CI baseline & license** — Added root MIT LICENSE, GitHub Actions CI (`ruff`, `pytest`, and repo hygiene checks), starter regression tests, `CHANGELOG.md`, issue/PR templates, and cleaned up expired Discord links. [#68](https://github.com/HKUDS/AI-Researcher/issues/68) · [#94](https://github.com/HKUDS/AI-Researcher/issues/94) · [#26](https://github.com/HKUDS/AI-Researcher/issues/26)
@@ -127,8 +128,16 @@ cd AI-Researcher
 uv venv --python 3.11
 source ./.venv/bin/activate
 uv pip install -e .
+```
+
+Install the extras for the features you use. The full research workflow uses browser, media, and retrieval tools. To install those tools and the WebUI together, run the following.
+
+```bash
+uv pip install -e '.[all]'
 playwright install
 ```
+
+The individual extras are `browser`, `media`, `webui`, `rag`, and `dev`. You can also install the core project with `uv sync`.
 
 #### Docker Installation
 
@@ -150,63 +159,26 @@ docker build -t tjbtech1/airesearcher:v1 ./docker
 
 ### API Keys Setup
 
-Create an environment variable file based on the provided '.env.template' file. In this file, you should set the configuration including api key, instance id of the test case. 
+Copy `.env.template` to `.env`, then choose a provider and set `COMPLETION_MODEL` and, optionally, `CHEEP_MODEL` for auxiliary requests. Existing OpenRouter setups can keep their `openrouter/…` model IDs and `OPENROUTER_API_KEY`.
 
-```bash
+| `LLM_PROVIDER` | Example `COMPLETION_MODEL` | Credential |
+| --- | --- | --- |
+| `openai` | `gpt-4o` | `OPENAI_API_KEY` |
+| `anthropic` | `claude-sonnet-4-5` | `ANTHROPIC_API_KEY` |
+| `gemini` | `gemini-2.5-flash` | `GEMINI_API_KEY` |
+| `deepseek` | `deepseek-chat` | `DEEPSEEK_API_KEY` |
+| `openrouter` | `openrouter/auto` | `OPENROUTER_API_KEY` |
+| `ollama` | `qwen3:8b` | Optional |
+| `vllm` | `vllm/openai/gpt-oss-20b` | Optional for local servers |
+| `openai_compatible` | Your server's model ID | `LLM_API_KEY` for hosted servers |
 
-# ================ container configuration ================
-# workplace of the research agent
-DOCKER_WORKPLACE_NAME=workplace_paper
-# base image of the research agent
-BASE_IMAGES=tjbtech1/airesearcher:v1
-# Command execution deadline in seconds
-COMMAND_TIMEOUT=600
-# completion model name, configuration details see: https://docs.litellm.ai/docs/
-COMPLETION_MODEL=openrouter/google/gemini-2.5-pro-preview-05-20
-# cheep model name, configuration details see: https://docs.litellm.ai/docs/
-CHEEP_MODEL=openrouter/google/gemini-2.5-pro-preview-05-20
-# specific gpu of the research agent, can be: 
-# '"device=0"' using the first gpu
-# '"device=0,1"' using the first and second gpu
-# '"all"' using all gpus
-# None for no gpu
-GPUS='"device=0"'
-# name of the container
-CONTAINER_NAME=paper_eval
-# name of the workplace
-WORKPLACE_NAME=workplace
-# path of the cache
-CACHE_PATH=cache
-# port of the research agent
-PORT=7020
-# platform of the research agent
-PLATFORM=linux/amd64
+For a local OpenAI-compatible server that advertises the model as `gpt-oss`, use these settings. Omit `LLM_API_KEY` for an unauthenticated loopback endpoint. For embeddings on that endpoint, set `EMBEDDING_MODEL` to the ID of a model it serves for embeddings.
 
-# ================ llm configuration ================
-# github ai token of the research agent
-GITHUB_AI_TOKEN=your_github_ai_token
-# openrouter api key of the research agent
-OPENROUTER_API_KEY=your_openrouter_api_key
-# openrouter api base url of the research agent
-OPENROUTER_API_BASE=https://openrouter.ai/api/v1
-
-# ================ task configuration ================
-# category of the research agent, based on: ./benchmark/final. Can be: 
-# diffu_flow
-# gnn
-# reasoning
-# recommendation
-# vq
-# example: ./benchmark/final/vq
-CATEGORY=vq
-# instance id of the research agent, example: ./benchmark/final/vq/one_layer_vq.json
-INSTANCE_ID=one_layer_vq
-# task level of the research agent, can be: 
-# task1
-# task2
-TASK_LEVEL=task1
-# maximum iteration times of the research agent
-MAX_ITER_TIMES=0
+```dotenv
+LLM_PROVIDER=openai_compatible
+API_BASE_URL=http://127.0.0.1:8000/v1
+COMPLETION_MODEL=gpt-oss
+CHEEP_MODEL=gpt-oss
 ```
 
 ### 🔥 Web GUI

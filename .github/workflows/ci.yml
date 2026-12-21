@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install ruff==0.15.5
-      - run: ruff check tests/
+      - run: ruff check tests/ research_agent/llm_config.py
       - run: ruff check --select E9,F63,F7,F82 research_agent paper_agent web_ai_researcher.py main_ai_researcher.py global_state.py
 
   test:

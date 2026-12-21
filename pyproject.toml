@@ -1,6 +1,17 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-researcher"
+version = "0.2.5"
+description = "Fully-Automated scientific discovery agent framework"
+readme = "README.md"
+authors = [{name = "HKUDS"}]
+requires-python = ">=3.11"
+license-files = ["LICENSE"]
+# Keep the license, dependency lists, and console entry points in setup.cfg.
+dynamic = ["license", "dependencies", "optional-dependencies", "scripts"]
 
 [tool.ruff]
 target-version = "py311"

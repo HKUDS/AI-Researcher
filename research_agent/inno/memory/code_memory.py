@@ -2,11 +2,13 @@ import os
 from typing import List, Dict
 from research_agent.inno.memory.rag_memory import Memory, Reranker
 from litellm import completion
+from research_agent.llm_config import build_completion_kwargs
 import re
 
 class CodeMemory(Memory):
-    def __init__(self, project_path: str, db_name: str = '.sa', platform: str = 'OpenAI', api_key: str = None, embedding_model: str = "text-embedding-ada-002"):
-        super().__init__(project_path, db_name, platform, api_key, embedding_model)
+    def __init__(self, project_path: str, db_name: str = '.sa', platform: str = 'OpenAI', api_key: str = None, embedding_model: str | None = None):
+        model = embedding_model or os.getenv("EMBEDDING_MODEL") or "text-embedding-ada-002"
+        super().__init__(project_path, db_name, platform, api_key, model)
         self.collection_name = 'code_memory'
 
     def add_code_files(self, directory: str, exclude_prefix: List[str] = ["workplace_"]):
@@ -163,11 +165,7 @@ class CodeReranker(Reranker):
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt}
         ]
-        create_params = {
-            "model": self.model,
-            "messages": chat_history,
-            "stream": False,
-        }
+        create_params = build_completion_kwargs(self.model, extra_kwargs={"messages": chat_history, "stream": False})
         response = completion(**create_params)
         reranked_results = self.parse_results(response.choices[0].message.content)
         reranked_results = self.wrap_reranked_results(reranked_results)
