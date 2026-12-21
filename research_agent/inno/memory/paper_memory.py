@@ -1,10 +1,7 @@
 import pandas as pd
-from typing import List, Dict
-from research_agent.inno.memory.rag_memory import Memory, Reranker
-import json
+from typing import List
+from research_agent.inno.memory.rag_memory import Memory
 import math
-import os
-from litellm import completion
 from research_agent.inno.memory.utils import chunking_by_token_size
 
 class PaperMemory(Memory):
@@ -14,7 +11,7 @@ class PaperMemory(Memory):
         db_name: str = '.paper_table',
         platform: str = 'OpenAI',
         api_key: str = None,
-        embedding_model: str = "text-embedding-3-small",
+        embedding_model: str | None = None,
     ):
         super().__init__(
             project_path=project_path,

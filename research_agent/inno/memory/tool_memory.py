@@ -5,6 +5,7 @@ import json
 import math
 import os
 from litellm import completion
+from research_agent.llm_config import build_completion_kwargs
 """
 Category | Tool_Name | Tool_Description | API_Name | API_Description | Method | API_Details | Required_API_Key | Platform
 """
@@ -15,7 +16,7 @@ class ToolMemory(Memory):
         db_name: str = '.tool_table',
         platform: str = 'OpenAI',
         api_key: str = None,
-        embedding_model: str = "text-embedding-3-small",
+        embedding_model: str | None = None,
     ):
         super().__init__(
             project_path=project_path,
@@ -102,11 +103,7 @@ class ToolReranker(Reranker):
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": prompt}
         ]
-        create_params = {
-            "model": self.model,
-            "messages": message,
-            "stream": False,
-        }
+        create_params = build_completion_kwargs(self.model, extra_kwargs={"messages": message, "stream": False})
         response = completion(**create_params).choices[0].message.content
         # print(response)
         try:

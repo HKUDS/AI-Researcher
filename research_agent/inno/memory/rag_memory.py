@@ -4,12 +4,12 @@ from datetime import datetime
 from typing import List, Dict
 import chromadb
 from chromadb.utils import embedding_functions
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from openai import OpenAI
-import numpy as np
 from chromadb.api.types import QueryResult
+from research_agent.llm_config import DEFAULT_EMBEDDING_MODEL, resolve_openai_client_kwargs
+
 chromadb.logger.setLevel(chromadb.logging.ERROR)
-from research_agent.constant import API_BASE_URL
 
 class Memory:
     def __init__(
@@ -18,15 +18,13 @@ class Memory:
             db_name: str = '.sa',
             platform: str = 'OpenAI', 
             api_key: str = None, 
-            embedding_model: str = "text-embedding-3-small"
+            embedding_model: str | None = None,
     ):
         """
         Memory: memory and external knowledge management.
         Args:
             project_path: the path to store the data.
-            embedding_model: the embedding model to use, default will use the embedding model from ChromaDB,
-             if the OpenAI has been set in the configuration, it will use the OpenAI embedding model
-             "text-embedding-ada-002".
+            embedding_model: the OpenAI-compatible embedding model, defaulting to EMBEDDING_MODEL.
         """
         self.db_name = db_name
         self.collection_name = 'memory'
@@ -36,7 +34,8 @@ class Memory:
             ) 
         # use the OpenAI embedding function if the openai section is set in the configuration.
         if platform == 'OpenAI':
-            openai_client = OpenAI(api_key=api_key or os.environ["OPENAI_API_KEY"], base_url=API_BASE_URL)
+            embedding_model = embedding_model or os.getenv("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL
+            openai_client = OpenAI(**resolve_openai_client_kwargs(api_key=api_key))
             self.embedder = lambda x: [i.embedding for i in openai_client.embeddings.create(input=x, model=embedding_model).data]
         else:
             # self.embedder = embedding_functions.DefaultEmbeddingFunction()

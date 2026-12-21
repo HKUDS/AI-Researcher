@@ -39,7 +39,8 @@ from research_agent.response_utils import (
     resolve_completion,
     response_field,
 )
-from research_agent.constant import  API_BASE_URL, NOT_SUPPORT_SENDER, MUST_ADD_USER, NOT_SUPPORT_FN_CALL, NOT_USE_FN_CALL
+from research_agent.constant import NOT_SUPPORT_SENDER, MUST_ADD_USER, NOT_SUPPORT_FN_CALL, NOT_USE_FN_CALL
+from research_agent.llm_config import build_completion_kwargs
 from research_agent.inno.fn_call_converter import convert_tools_to_description, convert_non_fncall_messages_to_fncall_messages, SYSTEM_PROMPT_SUFFIX_TEMPLATE, convert_fn_messages_to_non_fn_messages, interleave_user_into_messages
 from research_agent.inno.memory.utils import encode_string_by_tiktoken, decode_tokens_by_tiktoken
 import re
@@ -176,26 +177,25 @@ class MetaChain:
             if __CTX_VARS_NAME__ in params["required"]:
                 params["required"].remove(__CTX_VARS_NAME__)
 
+        create_model = model_override or agent.model
         create_params = {
-            "model": model_override or agent.model,
             "messages": messages,
             "tools": tools or None,
             "tool_choice": agent.tool_choice,
             "stream": stream,
-            "base_url": API_BASE_URL,
         }
 
-        if create_params['model'].startswith("mistral"):
+        if create_model.startswith("mistral"):
             messages = create_params["messages"]
             for message in messages:
                 if 'sender' in message:
                     del message['sender']
             create_params["messages"] = messages
 
-        if tools and create_params['model'].startswith("gpt"):
+        if tools and create_model.removeprefix("openai/").startswith("gpt"):
             create_params["parallel_tool_calls"] = agent.parallel_tool_calls
 
-        return completion(**create_params)
+        return completion(**build_completion_kwargs(create_model, extra_kwargs=create_params))
 
     def handle_function_result(self, result, debug) -> Result:
         match result:
@@ -404,17 +404,16 @@ class MetaChain:
             if __CTX_VARS_NAME__ in params["required"]:
                 params["required"].remove(__CTX_VARS_NAME__)
         create_model = model_override or agent.model
-        if create_model not in NOT_USE_FN_CALL:
+        create_params = build_completion_kwargs(create_model, extra_kwargs={
+            "messages": messages,
+            "tools": tools or None,
+            "tool_choice": agent.tool_choice,
+            "stream": stream,
+        })
+        routed_model = create_params["model"]
+        if routed_model not in NOT_USE_FN_CALL:
             
             # assert litellm.supports_function_calling(model = create_model) == True, f"Model {create_model} does not support function calling, please set `FN_CALL=False` to use non-function calling mode"
-            create_params = {
-                "model": create_model,
-                "messages": messages,
-                "tools": tools or None,
-                "tool_choice": agent.tool_choice,
-                "stream": stream,
-                "base_url": API_BASE_URL,
-            }
             NO_SENDER_MODE = False
             for not_sender_model in NOT_SUPPORT_SENDER:
                 if not_sender_model in create_model:
@@ -422,16 +421,14 @@ class MetaChain:
                     break
 
             if NO_SENDER_MODE:
-                messages = create_params["messages"]
                 for message in messages:
                     if 'sender' in message:
                         del message['sender']
-                create_params["messages"] = messages
 
-            if tools and create_params['model'].startswith("gpt"):
+            if tools and create_model.removeprefix("openai/").startswith("gpt"):
                 create_params["parallel_tool_calls"] = agent.parallel_tool_calls
             completion_response = await resolve_completion(acompletion(**create_params))
-        elif create_model in NOT_USE_FN_CALL:
+        else:
             assert agent.tool_choice == "required", f"Non-function calling mode MUST use tool_choice = 'required' rather than {agent.tool_choice}"
             last_content = messages[-1].get("content") or ""
             tools_description = convert_tools_to_description(tools)
@@ -451,19 +448,14 @@ class MetaChain:
                 for message in messages:
                     if 'sender' in message:
                         del message['sender']
-            if create_model in NOT_SUPPORT_FN_CALL:
+            if routed_model in NOT_SUPPORT_FN_CALL:
                 messages = convert_fn_messages_to_non_fn_messages(messages)
-            if create_model in MUST_ADD_USER and messages[-1]["role"] != "user":
+            if routed_model in MUST_ADD_USER and messages[-1]["role"] != "user":
                 # messages.append({"role": "user", "content": "Please think twice and take the next action according to your previous actions and observations."})
                 messages = interleave_user_into_messages(messages)
-            create_model = "deepseek-chat"
-
-            create_params = {
-                "model": create_model,
-                "messages": messages,
-                "stream": stream,
-                "base_url": API_BASE_URL,
-            }
+            create_params.pop("tools", None)
+            create_params.pop("tool_choice", None)
+            create_params["messages"] = messages
             completion_response = await resolve_completion(acompletion(**create_params))
             choice = first_completion_choice(completion_response)
             message = response_field(choice, "message")

@@ -83,7 +83,7 @@ def main_ai_researcher(input, reference, mode):
                 os.chdir(PROJECT_DIR / "research_agent")
                 from research_agent.constant import COMPLETION_MODEL
 
-                args.model = COMPLETION_MODEL
+                args.model = os.getenv("COMPLETION_MODEL") or COMPLETION_MODEL
                 if mode == DETAILED_IDEA_MODE:
                     from research_agent import run_infer_plan
 

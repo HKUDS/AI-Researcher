@@ -1,6 +1,5 @@
 from collections import defaultdict
 import networkx as nx
-import matplotlib.pyplot as plt
 import json
 from typing import Dict
 from copy import deepcopy
@@ -211,6 +210,8 @@ class Graph:
         return filtered
 
     def visualize(self):
+        import matplotlib.pyplot as plt
+
         G = nx.DiGraph()
 
         # add nodes and collect colors and shapes

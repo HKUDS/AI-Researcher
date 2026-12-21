@@ -12,7 +12,7 @@ import base64
 import uuid
 import os
 from litellm import completion
-from research_agent.constant import COMPLETION_MODEL, API_BASE_URL
+from research_agent.llm_config import DEFAULT_COMPLETION_MODEL, build_completion_kwargs
 def with_env(env: RequestsMarkdownBrowser):
     """将env注入到工具函数中的装饰器"""
     def decorator(func):
@@ -183,7 +183,8 @@ def visualizer(env: RequestsMarkdownBrowser, image_path: str, question: Optional
             {"type": "text", "text": question},
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{base64_image}"}}
         ]}]
-        res = completion(model=COMPLETION_MODEL, messages=msg)
+        model = os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
+        res = completion(**build_completion_kwargs(model, extra_kwargs={"messages": msg}))
         ret_str = res.choices[0].message.content
         return Result(
             value=ret_str,
@@ -224,7 +225,8 @@ Please answer my question based on the content.
         msg = [{"role": "user", "content": [
             {"type": "text", "text": wrap_ques}
         ]}]
-        res = completion(model=COMPLETION_MODEL, messages=msg, base_url=API_BASE_URL)
+        model = os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
+        res = completion(**build_completion_kwargs(model, extra_kwargs={"messages": msg}))
         answer = res.choices[0].message.content
         return answer
     except FileNotFoundError as e:

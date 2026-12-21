@@ -9,7 +9,7 @@ import re
 import time
 import traceback
 import uuid
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urljoin, urlparse
 from urllib.request import url2pathname
 
@@ -21,7 +21,10 @@ from .markdown_search import AbstractMarkdownSearch, BingMarkdownSearch
 
 # TODO: Fix unfollowed import
 from .mdconvert import FileConversionException, MarkdownConverter, UnsupportedFormatException  # type: ignore
-from research_agent.inno.memory.paper_memory import PaperMemory
+if TYPE_CHECKING:
+    from research_agent.inno.memory.paper_memory import PaperMemory
+
+
 def normalize_collection_name(name: str) -> str:
     """
     Normalize collection name to meet the following requirements:
@@ -255,6 +258,8 @@ class RequestsMarkdownBrowser(AbstractMarkdownBrowser):
         if self._current_page_path is None:
             raise FileNotFoundError("No file is opened, please open a file first.")
         if self._memory is None:
+            from research_agent.inno.memory.paper_memory import PaperMemory
+
             self._memory = PaperMemory(
                 project_path="./paper_db", db_name=".paper_memory_default", platform="default"
             )
