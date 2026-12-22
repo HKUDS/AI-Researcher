@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install ruff==0.15.5
-      - run: ruff check tests/ research_agent/llm_config.py
+      - run: ruff check tests/ research_agent/llm_config.py research_agent/search_providers.py
       - run: ruff check --select E9,F63,F7,F82 research_agent paper_agent web_ai_researcher.py main_ai_researcher.py global_state.py
 
   test:
@@ -36,6 +36,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install pytest==9.1.1 python-dotenv==1.2.2
+      - run: python -m pip install requests beautifulsoup4 markdownify pandas 'pathvalidate>=3.2.1' puremagic
       - run: pytest -v
 
   hygiene:

@@ -1,4 +1,3 @@
-import logging
 import os
 import re
 from abc import ABC, abstractmethod
@@ -7,10 +6,10 @@ from urllib.parse import quote, quote_plus, unquote, urlparse, urlunparse
 
 import requests
 
+from research_agent import search_providers
+
 # TODO: Fix these types
 from .mdconvert import MarkdownConverter  # type: ignore
-
-logger = logging.getLogger(__name__)
 
 
 class AbstractMarkdownSearch(ABC):
@@ -23,6 +22,18 @@ class AbstractMarkdownSearch(ABC):
         pass
 
 
+class MultiProviderMarkdownSearch(AbstractMarkdownSearch):
+    """Search configured web and academic providers and render the results in Markdown."""
+
+    def __init__(self, providers: search_providers.ProviderSelection = None):
+        self._providers = providers
+
+    def search(self, query: str) -> str:
+        results, provider, errors = search_providers.search(query, providers=self._providers)
+        _, markdown = search_providers.format_search_results_markdown(query, results, provider, errors)
+        return markdown
+
+
 class BingMarkdownSearch(AbstractMarkdownSearch):
     """
     Provides Bing web search capabilities to Markdown browsers.
@@ -33,25 +44,16 @@ class BingMarkdownSearch(AbstractMarkdownSearch):
         Perform a Bing web search, and return the results formatted in Markdown.
 
         Args:
-            bing_api_key: key for the Bing search API. If omitted, an attempt is made to read the key from the BING_API_KEY environment variable. If no key is found, BingMarkdownSearch will print a warning, and will fall back to visiting and scraping the live Bing results page. Scraping is objectively worse than using the API, and thus is not recommended.
+            bing_api_key: Key for the Bing search API. Defaults to BING_API_KEY. Without a key, search uses the Bing results page.
             interleave_results: When using the Bing API, results are returned based on category (web, news, videos, etc.), along with instructions for how they should be interleaved on the page. When `interleave` is set to True, these interleaving instructions are followed, and a single results list is returned by BingMarkdownSearch. When `interleave` is set to false, results are separated by category, and no interleaving is done.
         """
         self._mdconvert = MarkdownConverter()
         self._interleave_results = interleave_results
 
-        if bing_api_key is None or bing_api_key.strip() == "":
-            self._bing_api_key = os.environ.get("BING_API_KEY")
-        else:
-            self._bing_api_key = bing_api_key
-
-        if self._bing_api_key is None:
-            if not self._interleave_results:
-                raise ValueError(
-                    "No Bing API key was provided. This is incompatible with setting `interleave_results` to False. Please provide a key, or set `interleave_results` to True."
-                )
-
-            logger.warning(
-                "Warning: No Bing API key provided. BingMarkdownSearch will submit an HTTP request to the Bing landing page, but results may be missing or low quality. To resolve this warning, provide a Bing API key by setting the BING_API_KEY environment variable, or using the 'bing_api_key' parameter in by BingMarkdownSearch's constructor. Bing API keys can be obtained via https://www.microsoft.com/en-us/bing/apis/bing-web-search-api\n"
+        self._bing_api_key = (bing_api_key or "").strip() or os.getenv("BING_API_KEY", "").strip()
+        if not self._bing_api_key and not self._interleave_results:
+            raise ValueError(
+                "No Bing API key was provided. This is incompatible with setting `interleave_results` to False. Please provide a key, or set `interleave_results` to True."
             )
 
     def search(self, query: str) -> str:
@@ -64,7 +66,7 @@ class BingMarkdownSearch(AbstractMarkdownSearch):
             A Markdown rendering of the search results.
         """
 
-        if self._bing_api_key is None:
+        if not self._bing_api_key:
             return self._fallback_search(query)
         else:
             return self._api_search(query)
