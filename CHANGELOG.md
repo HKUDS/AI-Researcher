@@ -8,6 +8,7 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 - Added research-agent configuration for OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Ollama, vLLM, and custom OpenAI-compatible endpoints. [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
 - Added configurable web and academic search with Tavily, Serper, legacy Bing, DuckDuckGo, Semantic Scholar, and arXiv. [#24](https://github.com/HKUDS/AI-Researcher/issues/24)
+- Added TinyFish as an optional keyed web search provider (`TINYFISH_API_KEY`).
 
 ### Changed
 
