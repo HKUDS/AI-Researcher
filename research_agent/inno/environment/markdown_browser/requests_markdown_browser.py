@@ -10,14 +10,14 @@ import time
 import traceback
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 from urllib.request import url2pathname
 
 import pathvalidate
 import requests
 
 from .abstract_markdown_browser import AbstractMarkdownBrowser
-from .markdown_search import AbstractMarkdownSearch, BingMarkdownSearch
+from .markdown_search import AbstractMarkdownSearch, MultiProviderMarkdownSearch
 
 # TODO: Fix unfollowed import
 from .mdconvert import FileConversionException, MarkdownConverter, UnsupportedFormatException  # type: ignore
@@ -86,6 +86,7 @@ class RequestsMarkdownBrowser(AbstractMarkdownBrowser):
         markdown_converter: Union[MarkdownConverter, None] = None,
         requests_session: Union[requests.Session, None] = None,
         requests_get_kwargs: Union[Dict[str, Any], None] = None,
+        search_engine: Union[AbstractMarkdownSearch, None] = None,
     ):
         """
         Instantiate a new RequestsMarkdownBrowser.
@@ -94,7 +95,7 @@ class RequestsMarkdownBrowser(AbstractMarkdownBrowser):
             start_page: The page on which the browser starts (default: "about:blank")
             viewport_size: Approximately how many *characters* fit in the viewport. Viewport dimensions are adjusted dynamically to avoid cutting off words (default: 8192).
             downloads_folder: Path to where downloads are saved. If None, downloads are disabled. (default: None)
-            search_engine: An instance of MarkdownSearch, which handles web searches performed by this browser (default: a new `BingMarkdownSearch()` with default parameters)
+            search_engine: An instance of AbstractMarkdownSearch (default: MultiProviderMarkdownSearch()).
             markdown_converted: An instance of a MarkdownConverter used to convert HTML pages and downloads to Markdown (default: a new `MarkdownConerter()` with default parameters)
             request_session: The session from which to issue requests (default: a new `requests.Session()` instance with default parameters)
             request_get_kwargs: Extra parameters passed to evert `.get()` call made to requests.
@@ -108,9 +109,8 @@ class RequestsMarkdownBrowser(AbstractMarkdownBrowser):
         self.page_title: Optional[str] = None
         self.viewport_current_page = 0
         self.viewport_pages: List[Tuple[int, int]] = list()
-        self.set_address(self.start_page)
         self._page_content: str = ""
-
+        self._search_engine = MultiProviderMarkdownSearch() if search_engine is None else search_engine
 
         if markdown_converter is None:
             self._markdown_converter = MarkdownConverter()
@@ -131,6 +131,7 @@ class RequestsMarkdownBrowser(AbstractMarkdownBrowser):
         self._find_on_page_last_result: Union[int, None] = None  # Location of the last result
         self._memory: Optional[PaperMemory] = None
         self._current_page_path = None
+        self.set_address(self.start_page)
 
     @property
     def address(self) -> str:
@@ -158,6 +159,12 @@ class RequestsMarkdownBrowser(AbstractMarkdownBrowser):
         # Handle special URIs
         if uri_or_path == "about:blank":
             self._set_page_content("")
+        elif uri_or_path.startswith("search:"):
+            query = unquote(uri_or_path.removeprefix("search:")).strip()
+            results = self._search_engine.search(query)
+            self.page_title = f"{query} - Search"
+            self._current_page_path = None
+            self._set_page_content(results, split_pages=False)
         else:
             if (
                 not uri_or_path.startswith("http:")

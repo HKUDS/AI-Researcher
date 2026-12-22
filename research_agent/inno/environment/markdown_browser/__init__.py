@@ -1,5 +1,5 @@
 from .abstract_markdown_browser import AbstractMarkdownBrowser
-from .markdown_search import AbstractMarkdownSearch, BingMarkdownSearch
+from .markdown_search import AbstractMarkdownSearch, BingMarkdownSearch, MultiProviderMarkdownSearch
 
 # TODO: Fix mdconvert
 from .mdconvert import (  # type: ignore
@@ -15,6 +15,7 @@ __all__ = (
     "RequestsMarkdownBrowser",
     "AbstractMarkdownSearch",
     "BingMarkdownSearch",
+    "MultiProviderMarkdownSearch",
     "MarkdownConverter",
     "UnsupportedFormatException",
     "FileConversionException",
