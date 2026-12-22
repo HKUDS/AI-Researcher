@@ -132,6 +132,22 @@ def _bing(query: str, limit: int, timeout: float, api_key: str) -> list[SearchRe
     )
 
 
+def _tinyfish(
+    query: str, limit: int, timeout: float, api_key: str
+) -> list[SearchResult]:
+    # No count parameter; location and language unset default to US/English.
+    response = requests.get(
+        "https://api.search.tinyfish.ai",
+        headers={"X-API-Key": api_key, "X-TF-Client-Name": "ai-researcher"},
+        params={"query": query[:2000]},
+        timeout=timeout,
+        allow_redirects=False,
+    )
+    return _web_results(
+        _json_object(response).get("results"), "tinyfish", published_field="date"
+    )
+
+
 def _duckduckgo(
     query: str, limit: int, timeout: float, _api_key: str
 ) -> list[SearchResult]:
@@ -267,6 +283,7 @@ _PROVIDERS = {
     "tavily": _Provider(_tavily, "TAVILY_API_KEY", requires_key=True),
     "serper": _Provider(_serper, "SERPER_API_KEY", requires_key=True),
     "bing": _Provider(_bing, "BING_API_KEY", requires_key=True),
+    "tinyfish": _Provider(_tinyfish, "TINYFISH_API_KEY", requires_key=True),
     "duckduckgo": _Provider(_duckduckgo),
     "semantic_scholar": _Provider(_semantic_scholar, "SEMANTIC_SCHOLAR_API_KEY"),
     "arxiv": _Provider(_arxiv),

@@ -19,6 +19,7 @@ KEYS = {
     "tavily": "TAVILY_API_KEY",
     "serper": "SERPER_API_KEY",
     "bing": "BING_API_KEY",
+    "tinyfish": "TINYFISH_API_KEY",
     "semantic_scholar": "SEMANTIC_SCHOLAR_API_KEY",
 }
 ARXIV_URL = "https://export.arxiv.org/api/query"
@@ -389,6 +390,69 @@ def test_auto_reaches_arxiv_without_keys(http):
     ]
 
 
+def test_tinyfish_parser_and_request(monkeypatch, http):
+    monkeypatch.setenv(KEYS["tinyfish"], " fixture-key ")
+    http.side_effect = [
+        response(
+            {
+                "query": "a paper",
+                "results": [
+                    {"position": 1, "title": "Script", "url": "javascript:void(0)"},
+                    {
+                        "position": 2,
+                        "site_name": "example.org",
+                        "title": "A paper",
+                        "url": "https://example.org/paper",
+                        "snippet": "An   abstract.",
+                        "date": "2025-05-01",
+                    },
+                    {"position": 3, "title": "Another", "url": "https://example.org/b"},
+                ],
+                "total_results": 3,
+                "page": 0,
+            }
+        )
+    ]
+
+    assert search("q" * 2500, "tinyfish", max_results=1, timeout=2) == (
+        [
+            SearchResult(
+                "A paper",
+                "https://example.org/paper",
+                "An abstract.",
+                "tinyfish",
+                published="2025-05-01",
+            )
+        ],
+        "tinyfish",
+        {},
+    )
+    sent = http.call_args.kwargs
+    assert sent["method"] == "get"
+    assert sent["url"] == "https://api.search.tinyfish.ai"
+    assert sent["headers"] == {
+        "X-API-Key": "fixture-key",
+        "X-TF-Client-Name": "ai-researcher",
+    }
+    assert sent["params"] == {"query": "q" * 2000}
+    assert sent["timeout"] == 2
+    assert sent["allow_redirects"] is False
+
+
+def test_tinyfish_errors_fall_back_without_key(monkeypatch, http):
+    monkeypatch.setenv("SEARCH_PROVIDER", "tinyfish,arxiv")
+    monkeypatch.setenv(KEYS["tinyfish"], "fixture-value-tinyfish")
+    http.side_effect = [
+        response({"error": "fixture-value-tinyfish"}, status=401),
+        response(ARXIV_FEED),
+    ]
+
+    results, provider, errors = search("a paper")
+
+    assert provider == "arxiv" and results[0].url == ARXIV_PAPER
+    assert errors == {"tinyfish": "HTTP 401."}
+
+
 def test_auto_tries_keyed_providers_in_order(monkeypatch, http):
     for name in ("tavily", "serper", "bing"):
         monkeypatch.setenv(KEYS[name], "fixture-key")
@@ -532,7 +596,7 @@ def test_config_summary_redacts_keys(monkeypatch):
     summary = summarize_search_config()
     assert summary == {
         "provider": "auto",
-        "resolved_chain": ["tavily", "serper", "bing", *KEYLESS],
+        "resolved_chain": ["tavily", "serper", "bing", "tinyfish", *KEYLESS],
         "api_key_configured": dict.fromkeys(KEYS, True),
     }
     assert all(value not in json.dumps(summary) for value in keys.values())
