@@ -1,6 +1,8 @@
 import importlib
 import json
+import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -541,3 +543,122 @@ def test_config_summary_redacts_keys(monkeypatch):
     invalid = summarize_search_config()
     assert invalid["provider"] == "invalid" and invalid["resolved_chain"] == []
     assert keys["tavily"] not in json.dumps(invalid)
+
+
+class FakeWebRouterError(Exception):
+    pass
+
+
+class FakeDeadlineExceededError(FakeWebRouterError):
+    pass
+
+
+class FakeProviderError(FakeWebRouterError):
+    def __init__(self, kind):
+        super().__init__(kind)
+        self.kind = kind
+
+
+@pytest.fixture
+def webrouter(monkeypatch):
+    calls = {"init": [], "search": []}
+    outcome = {"value": []}
+
+    class FakeRouter:
+        def __init__(self, *args, **kwargs):
+            calls["init"].append((args, kwargs))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def search(self, query, **kwargs):
+            calls["search"].append((query, kwargs))
+            if isinstance(outcome["value"], Exception):
+                raise outcome["value"]
+            return SimpleNamespace(results=outcome["value"])
+
+    module = ModuleType("web_router")
+    module.WebRouter = FakeRouter
+    module.WebRouterError = FakeWebRouterError
+    module.DeadlineExceededError = FakeDeadlineExceededError
+    module.ProviderError = FakeProviderError
+    monkeypatch.setitem(sys.modules, "web_router", module)
+    return calls, outcome
+
+
+def webrouter_result(title, url, description="", published_date=None):
+    return SimpleNamespace(
+        title=title, url=url, description=description, published_date=published_date
+    )
+
+
+@pytest.mark.parametrize("keyed", [[], ["tavily", "serper", "bing"]])
+def test_auto_never_includes_webrouter(monkeypatch, keyed):
+    for name in keyed:
+        monkeypatch.setenv(KEYS[name], "fixture-key")
+    assert "webrouter" not in resolve_search_providers("auto")
+    assert resolve_search_providers("webrouter,arxiv") == ["webrouter", "arxiv"]
+
+
+def test_webrouter_route_is_keyless_and_maps_results(monkeypatch, http, webrouter):
+    calls, outcome = webrouter
+    for name, key in KEYS.items():
+        monkeypatch.setenv(key, f"ambient-{name}")
+    monkeypatch.setenv("SEARCH_PROVIDER", "webrouter")
+    outcome["value"] = [
+        webrouter_result(
+            " A   paper ", "https://example.org/a", " Short  text ", "2026-12-01"
+        ),
+        webrouter_result("No link", "javascript:void(0)"),
+        webrouter_result("", "https://example.org/untitled"),
+    ]
+
+    results, provider, errors = search("a paper", max_results=3, timeout=4.0)
+
+    assert provider == "webrouter" and errors == {}
+    assert results == [
+        SearchResult(
+            "A paper", "https://example.org/a", "Short text", "webrouter", "2026-12-01"
+        )
+    ]
+    assert calls["init"] == [((), {"use_environment": False})]
+    assert calls["search"] == [
+        ("a paper", {"max_results": 3, "timeout": 4.0, "data_apis": False})
+    ]
+    http.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        (FakeDeadlineExceededError("slow"), "Request timed out."),
+        (FakeProviderError("timeout"), "Request timed out."),
+        (FakeProviderError("auth"), "Request failed."),
+        (FakeWebRouterError("all failed"), "Request failed."),
+        ([], "No results."),
+    ],
+)
+def test_webrouter_failures_fall_back_like_other_providers(
+    http, webrouter, failure, message
+):
+    _, outcome = webrouter
+    outcome["value"] = failure
+    http.side_effect = [response(ARXIV_FEED)]
+
+    results, provider, errors = search("a paper", "webrouter,arxiv")
+
+    assert provider == "arxiv" and results[0].url == ARXIV_PAPER
+    assert errors == {"webrouter": message}
+
+
+def test_webrouter_without_extra_reports_install_hint(monkeypatch):
+    monkeypatch.setitem(sys.modules, "web_router", None)
+
+    assert search("a paper", "webrouter") == (
+        [],
+        None,
+        {"webrouter": "Install ai-researcher[webrouter] to use this provider."},
+    )

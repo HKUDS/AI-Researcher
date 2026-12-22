@@ -252,11 +252,64 @@ def _arxiv(query: str, limit: int, timeout: float, _api_key: str) -> list[Search
     return results
 
 
+class _ProviderUnavailable(Exception):
+    """A selected provider cannot run in this installation."""
+
+
+def _webrouter(
+    query: str, limit: int, timeout: float, _api_key: str
+) -> list[SearchResult]:
+    try:
+        from web_router import (
+            DeadlineExceededError,
+            ProviderError,
+            WebRouter,
+            WebRouterError,
+        )
+    except ImportError as error:
+        raise _ProviderUnavailable(
+            "Install ai-researcher[webrouter] to use this provider."
+        ) from error
+
+    try:
+        # Keyless: WebRouter reads no provider keys from the environment.
+        with WebRouter(use_environment=False) as router:
+            response = router.search(
+                query, max_results=limit, timeout=timeout, data_apis=False
+            )
+    except DeadlineExceededError as error:
+        raise requests.exceptions.Timeout() from error
+    except ProviderError as error:
+        if error.kind == "timeout":
+            raise requests.exceptions.Timeout() from error
+        raise requests.exceptions.RequestException() from error
+    except WebRouterError as error:
+        raise requests.exceptions.RequestException() from error
+
+    results = []
+    for result in response.results:
+        title = _text(result.title)
+        url = _web_url(result.url)
+        if title and url:
+            results.append(
+                SearchResult(
+                    title,
+                    url,
+                    _text(result.description),
+                    "webrouter",
+                    published=_text(result.published_date) or None,
+                )
+            )
+    return results
+
+
 @dataclass(frozen=True)
 class _Provider:
     search: Callable[[str, int, float, str], list[SearchResult]]
     key_env: str | None = None
     requires_key: bool = False
+    # Opt-in providers run only when named in SEARCH_PROVIDER, never in auto.
+    auto: bool = True
 
     def api_key(self) -> str:
         return os.getenv(self.key_env, "").strip() if self.key_env else ""
@@ -270,6 +323,7 @@ _PROVIDERS = {
     "duckduckgo": _Provider(_duckduckgo),
     "semantic_scholar": _Provider(_semantic_scholar, "SEMANTIC_SCHOLAR_API_KEY"),
     "arxiv": _Provider(_arxiv),
+    "webrouter": _Provider(_webrouter, auto=False),
 }
 
 
@@ -289,7 +343,7 @@ def resolve_search_providers(providers: ProviderSelection = None) -> list[str]:
         return [
             name
             for name, provider in _PROVIDERS.items()
-            if not provider.requires_key or provider.api_key()
+            if provider.auto and (not provider.requires_key or provider.api_key())
         ]
     if names == ["academic"]:
         return ["semantic_scholar", "arxiv"]
@@ -334,6 +388,8 @@ def search(
             errors[name] = "Request failed."
         except (ElementTree.ParseError, ValueError):
             errors[name] = "Invalid search response."
+        except _ProviderUnavailable as error:
+            errors[name] = str(error)
         else:
             if results:
                 return results[:max_results], name, errors
