@@ -17,7 +17,10 @@ from pydantic import BaseModel, Field
 from research_agent.constant import DOCKER_WORKPLACE_NAME, COMPLETION_MODEL
 from research_agent.llm_config import resolve_cheep_model
 from research_agent.inno.util import single_select_menu
-from research_agent.inno.environment.docker_env import DockerEnv, DockerConfig
+from research_agent.inno.environment.docker_env import DockerEnv, DockerConfig, sanitize_container_name
+from research_agent.inno.environment.local_sandbox import (
+    VALID_EXECUTION_MODES, LocalSandbox, create_execution_env,
+)
 from research_agent.inno.environment.browser_env import BrowserEnv
 from research_agent.inno.environment.markdown_browser import RequestsMarkdownBrowser
 import asyncio
@@ -39,6 +42,11 @@ def get_args():
     parser.add_argument("--task_level", type=str, default="task1")
     parser.add_argument("--model", type=str, default=COMPLETION_MODEL)
     parser.add_argument("--workplace_name", type=str, default="workplace")
+    parser.add_argument(
+        "--execution_mode",
+        choices=VALID_EXECUTION_MODES,
+        default=os.getenv("EXECUTION_MODE", "").strip().lower() or "docker",
+    )
     parser.add_argument("--cache_path", type=str, default="cache")
     parser.add_argument("--port", type=int, default=12345)
     parser.add_argument("--max_iter_times", type=int, default=0)
@@ -81,7 +89,7 @@ def github_search(metadata: Dict) -> str:
     return github_result
 
 class InnoFlow(FlowModule):
-    def __init__(self, cache_path: str, log_path: Union[str, None, MetaChainLogger] = None, model: str = "gpt-4o-2024-08-06", code_env: DockerEnv = None, web_env: BrowserEnv = None, file_env: RequestsMarkdownBrowser = None):
+    def __init__(self, cache_path: str, log_path: Union[str, None, MetaChainLogger] = None, model: str = "gpt-4o-2024-08-06", code_env: DockerEnv | LocalSandbox | None = None, web_env: BrowserEnv = None, file_env: RequestsMarkdownBrowser = None):
         super().__init__(cache_path, log_path, model)
         self.load_ins = ToolModule(load_instance, cache_path)
         self.git_search = ToolModule(github_search, cache_path)
@@ -527,7 +535,7 @@ def main(args, references=None):
     instance_id = eval_instance["instance_id"] + "_idea"
     model_path = args.model.replace("/", "__").replace(":", "_")
     local_root = os.path.join(os.getcwd(),"workplace_paper" , f"task_{instance_id}" + "_" + model_path,  args.workplace_name)
-    container_name = args.container_name + "_" + instance_id + "_" + model_path
+    container_name = sanitize_container_name(f"{args.container_name}_{instance_id}_{model_path}")
     os.makedirs(local_root, exist_ok=True)
     env_config = DockerConfig(container_name = container_name, 
                               workplace_name = args.workplace_name, 
@@ -535,15 +543,17 @@ def main(args, references=None):
                               local_root = local_root,
                               )
     
-    code_env = DockerEnv(env_config)
+    code_env = create_execution_env(env_config, mode=getattr(args, "execution_mode", None))
     code_env.init_container()
-    setup_dataset(args.category, code_env.local_workplace)
-    web_env = BrowserEnv(browsergym_eval_env = None, local_root=env_config.local_root, workplace_name=env_config.workplace_name)
-    file_env = RequestsMarkdownBrowser(viewport_size=1024 * 4, local_root=env_config.local_root, workplace_name=env_config.workplace_name, downloads_folder=os.path.join(env_config.local_root, env_config.workplace_name, "downloads"))
-    flow = InnoFlow(cache_path="cache_" + instance_id + "_" + model_path, log_path="log_" + instance_id, code_env=code_env, web_env=web_env, file_env=file_env, model=args.model)
-    # ml_result = await flow(instance_path=instance_path)
-    asyncio.run(flow(instance_path=args.instance_path, task_level=args.task_level, local_root=local_root, workplace_name=args.workplace_name, max_iter_times=args.max_iter_times, category=args.category, references = references))
-    # print(judge_result)
+    try:
+        setup_dataset(args.category, code_env.local_workplace)
+        web_env = BrowserEnv(browsergym_eval_env = None, local_root=env_config.local_root, workplace_name=env_config.workplace_name)
+        file_env = RequestsMarkdownBrowser(viewport_size=1024 * 4, local_root=env_config.local_root, workplace_name=env_config.workplace_name, downloads_folder=os.path.join(env_config.local_root, env_config.workplace_name, "downloads"))
+        flow = InnoFlow(cache_path="cache_" + instance_id + "_" + model_path, log_path="log_" + instance_id, code_env=code_env, web_env=web_env, file_env=file_env, model=args.model)
+        asyncio.run(flow(instance_path=args.instance_path, task_level=args.task_level, local_root=local_root, workplace_name=args.workplace_name, max_iter_times=args.max_iter_times, category=args.category, references = references))
+    finally:
+        if isinstance(code_env, LocalSandbox):
+            code_env.stop_container()
 
 
 

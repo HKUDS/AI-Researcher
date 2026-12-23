@@ -3,8 +3,10 @@ import socket
 import json
 import base64
 import math
+import shlex
 # from metachain.util import run_command_in_container
 from research_agent.inno.environment.docker_env import DockerEnv, DockerConfig
+from research_agent.inno.environment.local_sandbox import LocalSandbox
 from research_agent.constant import COMMAND_TIMEOUT
 from research_agent.inno.logger import LoggerManager, MetaChainLogger
 from research_agent.inno.registry import register_tool
@@ -119,7 +121,7 @@ def read_file(file_path: str, env: DockerEnv) -> str:
         A string representation of the contents of the file.
     """
     try:
-        command = f"cat {file_path}"
+        command = f"cat -- {shlex.quote(file_path)}"
         response = env.run_command(command) # status, result
         # res_output = truncate_by_tokens(env, response['result'], 10000)
         # return f"Exit code: {response['status']} \nOutput: \n{res_output}"
@@ -129,7 +131,8 @@ def read_file(file_path: str, env: DockerEnv) -> str:
 
 def write_file_in_chunks(file_content, output_path, env: DockerEnv, chunk_size=100000):
     encoded_content = base64.b64encode(file_content.encode('utf-8')).decode('utf-8')
-    total_chunks = math.ceil(len(encoded_content) / chunk_size)
+    total_chunks = max(1, math.ceil(len(encoded_content) / chunk_size))
+    destination = shlex.quote(output_path)
     
     for i in range(total_chunks):
         start = i * chunk_size
@@ -138,9 +141,9 @@ def write_file_in_chunks(file_content, output_path, env: DockerEnv, chunk_size=1
         
         # use cat command
         if i == 0:
-            command = f"echo \"{chunk}\" | base64 -d > {output_path}"
+            command = f"echo \"{chunk}\" | base64 -d > {destination}"
         else:
-            command = f"echo \"{chunk}\" | base64 -d >> {output_path}"
+            command = f"echo \"{chunk}\" | base64 -d >> {destination}"
         
         response = env.run_command(command)
         
@@ -193,9 +196,14 @@ def list_files(path: str, env: DockerEnv) -> str:
     Returns:
         A string representation of the contents of the directory.
     """
-    if os.path.isfile(path):
-        return "The given path is a file. Please provide a path of a directory."
-    command = f"ls -1 {path}"
+    if isinstance(env, LocalSandbox):
+        try:
+            resolved = env.resolve_path(path)
+        except ValueError as error:
+            return f"Error listing files: {error}"
+        if resolved.is_file():
+            return "The given path is a file. Please provide a path of a directory."
+    command = f"ls -1 -- {shlex.quote(path)}"
     response = env.run_command(command)
     if response["status"] != 0:
         return f"Error listing files: {response['result']}"
@@ -211,7 +219,7 @@ def create_directory(path: str, env: DockerEnv) -> str:
         A string representation of the result of the directory creation.
     """
     try:
-        command = f"mkdir -p {path}"
+        command = f"mkdir -p -- {shlex.quote(path)}"
         response = env.run_command(command)
         if response["status"] != 0:
             return f"Error creating directory: {response['result']}"
@@ -229,8 +237,10 @@ def gen_code_tree_structure(directory: str, env: DockerEnv) -> str:
         A string representation of the tree structure of the code in the specified directory.
     """
     try:
-        command = f"tree {directory}"
-        response = env.run_command(command)
+        path = shlex.quote(directory)
+        response = env.run_command(f"tree -- {path}")
+        if response["status"] == 127 or "tree: command not found" in response["result"]:
+            response = env.run_command(f"find {path} -print")
         return response
     except Exception as e:
         return f"Error running tree {directory}: {str(e)}"
@@ -295,51 +305,30 @@ def run_python(
         A string representation of the exit code and output of the python script.
     """
     try:
-        # 转换为绝对路径
-        # abs_path = str(Path(code_path).resolve())
-        if Path(code_path).is_absolute():
-            if env.run_command(f"ls {code_path}")['status'] != 0: return f"File {code_path} does not exist"
-            code_abs_path = code_path
-        else: 
-            code_abs_path = f"{env.docker_workplace}/{code_path}"
-            if env.run_command(f"ls {code_abs_path}")['status'] != 0: return f'You use a relative path, so we regard the `{env.docker_workplace}` as the root of the workplace, but `{code_abs_path}` does not exist'
-        
-        
-        if cwd:
-            # 使用指定的项目根目录
-            if Path(cwd).is_absolute():
-                if env.run_command(f"ls {cwd}")['status'] != 0: return f"Working directory {cwd} does not exist"
-            else: 
-                cwd = f"{env.docker_workplace}/{cwd}"
-                if env.run_command(f"ls {cwd}")['status'] != 0: return f"You use a relative path for `cwd`, so we regard the `{env.docker_workplace}` as the working directory, but `{cwd}` does not exist"
-        else:
-            cwd = str(Path(code_abs_path).parent)
-            
-        
-        # 设置PYTHONPATH
-        pythonpath = str(cwd)
-        
-        # 获取Python解释器路径
-        env_str = f"PYTHONPATH={pythonpath}"
-        
-        if env_vars:
-            env_str += " " + " ".join([f"{k}={v}" for k, v in env_vars.items()])
-        # print(env_str)
-        
-        # 构建相对模块路径
+        workplace = Path(env.docker_workplace)
+        script_path = workplace / code_path
+        working_dir = workplace / cwd if cwd else script_path.parent
+        if isinstance(env, LocalSandbox):
+            script_path = env.resolve_path(str(script_path))
+            working_dir = env.resolve_path(str(working_dir))
+        script = shlex.quote(str(script_path))
+        directory = shlex.quote(str(working_dir))
+        if env.run_command(f"test -f {script}")["status"] != 0:
+            return f"File {script_path} does not exist"
+        if cwd and env.run_command(f"test -d {directory}")["status"] != 0:
+            return f"Working directory {working_dir} does not exist"
+
+        assignments = {"PYTHONPATH": str(working_dir), **(env_vars or {})}
+        env_str = " ".join(f"{key}={shlex.quote(value)}" for key, value in assignments.items())
+        python = shlex.quote(getattr(env, "python_executable", None) or "python")
+
         try:
-            rel_path = Path(code_abs_path).relative_to(cwd)
-            module_path = str(rel_path.with_suffix('')).replace(os.sep, '.')
-            
-            command = f"cd {cwd} && {env_str} python -m {module_path}"
+            module = ".".join(script_path.relative_to(working_dir).with_suffix("").parts)
         except ValueError:
-            # 如果无法构建相对路径，使用完整路径
-            command = f"cd {cwd} && {env_str} python {code_path}"
-            
-        # print(f"Executing: {command}")
-        
-        result = env.run_command(command, print_stream)
-        return result
+            arguments = script
+        else:
+            arguments = f"-m {shlex.quote(module)}"
+        return env.run_command(f"cd {directory} && {env_str} {python} {arguments}", print_stream)
         
     except Exception as e:
         return f"Error when running the python script: {e}"

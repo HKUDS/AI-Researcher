@@ -6,6 +6,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 import global_state
+from research_agent.inno.environment.local_sandbox import VALID_EXECUTION_MODES
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -32,6 +33,7 @@ def get_args_research(argv=None):
     parser.add_argument("--task_level", type=str, default="task1")
     parser.add_argument("--model", type=str, default="gpt-4o-2024-08-06")
     parser.add_argument("--workplace_name", type=str, default="workplace")
+    parser.add_argument("--execution_mode", choices=VALID_EXECUTION_MODES, default="docker")
     parser.add_argument("--cache_path", type=str, default="cache")
     parser.add_argument("--port", type=int, default=12345)
     parser.add_argument("--max_iter_times", type=int, default=0)
@@ -76,6 +78,7 @@ def main_ai_researcher(input, reference, mode):
                 args.task_level = os.getenv("TASK_LEVEL") or args.task_level
                 args.container_name = os.getenv("CONTAINER_NAME") or args.container_name
                 args.workplace_name = os.getenv("WORKPLACE_NAME") or args.workplace_name
+                args.execution_mode = os.getenv("EXECUTION_MODE", "").strip() or args.execution_mode
                 args.cache_path = os.getenv("CACHE_PATH") or args.cache_path
                 args.port = _get_env_int("PORT", args.port)
                 args.max_iter_times = _get_env_int("MAX_ITER_TIMES", args.max_iter_times)

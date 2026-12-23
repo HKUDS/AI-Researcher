@@ -10,7 +10,7 @@ import time
 import traceback
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 from urllib.request import url2pathname
 
 import pathvalidate
@@ -100,7 +100,7 @@ class RequestsMarkdownBrowser(AbstractMarkdownBrowser):
             request_session: The session from which to issue requests (default: a new `requests.Session()` instance with default parameters)
             request_get_kwargs: Extra parameters passed to evert `.get()` call made to requests.
         """
-        self.local_workplace = os.path.join(local_root, workplace_name)
+        self.local_workplace = os.path.abspath(os.path.join(local_root, workplace_name))
         self.docker_workplace = f"/{workplace_name}"
         self.start_page: str = start_page if start_page else "about:blank"
         self.viewport_size = viewport_size  # Applies only to the standard uri types
@@ -138,13 +138,20 @@ class RequestsMarkdownBrowser(AbstractMarkdownBrowser):
         """Return the address of the current page."""
         return self.history[-1][0]
     def _convert_docker_to_local(self, path: str) -> str:
-        assert self.docker_workplace in path, f"The path must be a absolute path from `{self.docker_workplace}/` directory"
-        local_path = path.replace(self.docker_workplace, self.local_workplace)
-        return local_path
+        candidate = pathlib.Path(os.path.normpath(path))
+        if candidate.is_relative_to(self.local_workplace):
+            return path
+        assert candidate.is_relative_to(self.docker_workplace), f"Path must be under {self.docker_workplace}"
+        return str(pathlib.Path(self.local_workplace) / candidate.relative_to(self.docker_workplace))
+
     def _convert_local_to_docker(self, path: str) -> str:
-        assert self.local_workplace in path, f"The path must be a absolute path from `{self.local_workplace}/` directory"
-        docker_path = path.replace(self.local_workplace, self.docker_workplace)
-        return docker_path
+        file_uri = path.startswith("file://")
+        candidate = pathlib.Path(os.path.normpath(url2pathname(urlparse(path).path) if file_uri else path))
+        if candidate.is_relative_to(self.local_workplace):
+            virtual = pathlib.PurePosixPath(self.docker_workplace, *candidate.relative_to(self.local_workplace).parts)
+            return f"file://{quote(str(virtual))}" if file_uri else str(virtual)
+        assert candidate.is_relative_to(self.docker_workplace), f"Path must be under {self.local_workplace}"
+        return path
 
     def set_address(self, uri_or_path: str) -> None:
         """Sets the address of the current page.
