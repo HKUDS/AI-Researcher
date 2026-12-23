@@ -668,7 +668,7 @@ def is_api_related(key: str) -> bool:
     Returns:
         bool: 是否与API相关
     """
-    if key.upper() in {"LLM_PROVIDER", "COMPLETION_MODEL", "CHEEP_MODEL", "EMBEDDING_MODEL"}:
+    if key.upper() in {"LLM_PROVIDER", "COMPLETION_MODEL", "CHEEP_MODEL", "EMBEDDING_MODEL", "EXECUTION_MODE", "LOCAL_PYTHON"}:
         return True
 
     # API相关的关键词

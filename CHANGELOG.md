@@ -9,11 +9,17 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 - Added research-agent configuration for OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Ollama, vLLM, and custom OpenAI-compatible endpoints. [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
 - Added configurable web and academic search with Tavily, Serper, legacy Bing, DuckDuckGo, Semantic Scholar, and arXiv. [#24](https://github.com/HKUDS/AI-Researcher/issues/24)
 - Added `webrouter` as an opt-in keyless web search provider (`SEARCH_PROVIDER=webrouter`, `ai-researcher[webrouter]` extra). It is not part of `auto`.
+- Added native execution with `EXECUTION_MODE=local` and automatic Docker detection with `EXECUTION_MODE=auto`. Local execution uses the current Python environment or `LOCAL_PYTHON`. [#12](https://github.com/HKUDS/AI-Researcher/issues/12)
 
 ### Changed
 
 - Updated dependency constraints and moved browser, media, WebUI, retrieval, and development dependencies into optional extras.
 - Made multi-provider search the Markdown browser default. With no API keys, it tries DuckDuckGo, Semantic Scholar, and arXiv, and starts without the Bing key warning. [#24](https://github.com/HKUDS/AI-Researcher/issues/24)
+
+### Fixed
+
+- Use exact Docker container names, refresh published ports when reusing containers, and report actionable Docker startup and connection errors.
+- Handle local workplace paths in terminal and Markdown browser tools and fall back to `find` when `tree` is unavailable.
 
 ## [0.2.5] - 2026-12-19
 

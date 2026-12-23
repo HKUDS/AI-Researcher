@@ -1,7 +1,8 @@
-import math
 import os
 from dotenv import load_dotenv
 import global_state
+from research_agent.inno.environment.local_sandbox import resolve_execution_mode
+from research_agent.inno.tcp_server import DEFAULT_TIMEOUT, command_timeout
 from research_agent.llm_config import (
     DEFAULT_COMPLETION_MODEL,
     DEFAULT_EMBEDDING_MODEL,
@@ -45,16 +46,9 @@ EVAL_MODE = str_to_bool(os.getenv('EVAL_MODE', False))
 BASE_IMAGES = os.getenv('BASE_IMAGES', "tjbtech1/airesearcher:v1")
 # The bundled image targets amd64. An empty PLATFORM lets Docker choose.
 PLATFORM = os.getenv("PLATFORM", "linux/amd64")
-
-
-def command_timeout(value):
-    seconds = float(value)
-    if not math.isfinite(seconds) or seconds <= 0:
-        raise ValueError("Command timeout must be a positive number of seconds.")
-    return seconds
-
-
-COMMAND_TIMEOUT = command_timeout(os.getenv("COMMAND_TIMEOUT", "600"))
+EXECUTION_MODE = resolve_execution_mode()
+LOCAL_PYTHON = os.getenv("LOCAL_PYTHON", "")
+COMMAND_TIMEOUT = command_timeout(os.getenv("COMMAND_TIMEOUT", str(DEFAULT_TIMEOUT)))
 
 COMPLETION_MODEL = os.getenv('COMPLETION_MODEL') or DEFAULT_COMPLETION_MODEL
 EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL') or DEFAULT_EMBEDDING_MODEL
