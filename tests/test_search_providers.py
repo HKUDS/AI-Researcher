@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from research_agent import search_providers
 from research_agent.search_providers import (
     SearchResult,
     format_search_results_markdown,
@@ -19,6 +20,7 @@ KEYS = {
     "tavily": "TAVILY_API_KEY",
     "serper": "SERPER_API_KEY",
     "bing": "BING_API_KEY",
+    "searchapi": "SEARCHAPI_API_KEY",
     "semantic_scholar": "SEMANTIC_SCHOLAR_API_KEY",
 }
 ARXIV_URL = "https://export.arxiv.org/api/query"
@@ -70,7 +72,7 @@ def response(body, *, status=200):
 
 @pytest.fixture(autouse=True)
 def clean_search_env(monkeypatch):
-    for key in ("SEARCH_PROVIDER", *KEYS.values()):
+    for key in ("SEARCH_PROVIDER", "SEARCHAPI_RESOLVE_LINKS", *KEYS.values()):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -92,7 +94,8 @@ def markdown_browser(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "keyed", [[], ["bing"], ["tavily", "serper"], ["tavily", "serper", "bing"]]
+    "keyed",
+    [[], ["bing"], ["tavily", "serper"], ["tavily", "serper", "bing", "searchapi"]],
 )
 def test_resolve_auto_chain(monkeypatch, keyed):
     for name in keyed:
@@ -189,8 +192,27 @@ def test_resolve_env_routes(monkeypatch, setting, expected):
             },
             None,
         ),
+        (
+            "searchapi",
+            "get",
+            "https://www.searchapi.io/api/v1/search",
+            ("Authorization", "Bearer fixture-key"),
+            "params",
+            {"engine": "google_light", "q": "a paper"},
+            {
+                "organic_results": [
+                    {
+                        "title": "A paper",
+                        "link": "https://example.org/paper",
+                        "snippet": "An abstract.",
+                        "date": "May 1, 2025",
+                    }
+                ]
+            },
+            "May 1, 2025",
+        ),
     ],
-    ids=["tavily", "serper", "legacy-bing"],
+    ids=["tavily", "serper", "legacy-bing", "searchapi"],
 )
 def test_keyed_web_parsers(
     monkeypatch,
@@ -228,6 +250,140 @@ def test_keyed_web_parsers(
     assert sent[payload] == request_data
     assert sent["timeout"] == 2
     assert sent["allow_redirects"] is False
+
+
+GOTO = "https://www.google.com/goto?url="
+
+
+def searchapi_rows(count):
+    return response(
+        {
+            "organic_results": [
+                {
+                    "title": f"Paper {i}",
+                    "link": f"{GOTO}{i}",
+                    "link_token": f"token-{i}",
+                }
+                for i in range(count)
+            ]
+        }
+    )
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Replace the module clock so that waits advance time without sleeping."""
+    now = [0.0]
+    sleep = Mock(side_effect=lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(
+        search_providers, "time", Mock(monotonic=lambda: now[0], sleep=sleep)
+    )
+    monkeypatch.setenv(KEYS["searchapi"], "fixture-key")
+    return sleep
+
+
+def test_searchapi_resolves_redirects_in_batches(clock, http):
+    http.side_effect = [
+        searchapi_rows(4),
+        response(
+            {
+                "retry_after": 3,
+                "results": [
+                    {"id": "0", "link": "https://example.org/0"},
+                    {"id": "1", "link_token": "token-1b"},
+                    {"id": "2", "link_token": "token-2", "error": "not resolvable"},
+                    {"id": "3", "link": "javascript:void(0)"},
+                    {"id": "9", "link": "https://example.org/unknown"},
+                ],
+            }
+        ),
+        response({"results": [{"id": "1", "link": "https://example.org/1"}]}),
+    ]
+
+    results, provider, errors = search("a paper", "searchapi", max_results=4)
+
+    assert [result.url for result in results] == [
+        "https://example.org/0",
+        "https://example.org/1",
+        f"{GOTO}2",
+        f"{GOTO}3",
+    ]
+    assert (provider, errors) == ("searchapi", {})
+    clock.assert_called_once_with(3)
+    first, second = (call.kwargs for call in http.call_args_list[1:])
+    assert first["method"] == "post"
+    assert first["params"] == {"engine": "google_resolve"}
+    assert first["headers"] == {"Authorization": "Bearer fixture-key"}
+    assert first["allow_redirects"] is False
+    assert first["timeout"] == 30
+    assert first["json"]["results"] == [
+        {"id": str(i), "link_token": f"token-{i}"} for i in range(4)
+    ]
+    assert second["timeout"] == 27
+    assert second["json"] == {"results": [{"id": "1", "link_token": "token-1b"}]}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.exceptions.Timeout("internal error with fixture-key"),
+        response({"error": "fixture-key"}, status=500),
+        response("invalid JSON"),
+        response([]),
+    ],
+)
+def test_searchapi_keeps_earlier_links_when_resolving_fails(clock, http, failure):
+    http.side_effect = [
+        searchapi_rows(2),
+        response(
+            {
+                "retry_after": "soon",
+                "results": [
+                    {"id": "0", "link": "https://example.org/0"},
+                    {"id": "1", "link_token": "token-1"},
+                ],
+            }
+        ),
+        failure,
+    ]
+
+    results, provider, errors = search("a paper", "searchapi")
+
+    assert [result.url for result in results] == ["https://example.org/0", f"{GOTO}1"]
+    assert (provider, errors) == ("searchapi", {})
+
+
+@pytest.mark.parametrize(("retry_after", "rounds"), [(1, 2), (60, 1)])
+def test_searchapi_stops_resolving_without_progress(clock, http, retry_after, rounds):
+    http.side_effect = [searchapi_rows(1)] + [
+        response(
+            {
+                "retry_after": retry_after,
+                "results": [{"id": "0", "link_token": "token-0"}],
+            }
+        )
+        for _ in range(rounds)
+    ]
+
+    results, _, _ = search("a paper", "searchapi")
+
+    assert [result.url for result in results] == [f"{GOTO}0"]
+    assert http.call_count == 1 + rounds
+
+
+def test_searchapi_resolving_can_be_turned_off(clock, monkeypatch, http):
+    monkeypatch.setenv("SEARCHAPI_RESOLVE_LINKS", "False")
+    http.side_effect = [searchapi_rows(1)]
+
+    assert search("a paper", "searchapi")[0][0].url == f"{GOTO}0"
+    assert http.call_count == 1
+
+
+def test_searchapi_no_matches_is_not_an_error_response(monkeypatch, http):
+    monkeypatch.setenv(KEYS["searchapi"], "fixture-key")
+    http.side_effect = [response({"error": "Google didn't return any results."})]
+
+    assert search("a paper", "searchapi") == ([], None, {"searchapi": "No results."})
 
 
 def test_duckduckgo_html_parser(http):
@@ -390,12 +546,13 @@ def test_auto_reaches_arxiv_without_keys(http):
 
 
 def test_auto_tries_keyed_providers_in_order(monkeypatch, http):
-    for name in ("tavily", "serper", "bing"):
+    for name in ("tavily", "serper", "bing", "searchapi"):
         monkeypatch.setenv(KEYS[name], "fixture-key")
     http.side_effect = [
         response({"results": []}),
         response({}, status=403),
         response({}, status=410),
+        response({"error": "fixture-key"}),
         response(DUCKDUCKGO_HTML),
     ]
 
@@ -406,11 +563,13 @@ def test_auto_tries_keyed_providers_in_order(monkeypatch, http):
         "tavily": "No results.",
         "serper": "HTTP 403.",
         "bing": "HTTP 410.",
+        "searchapi": "Invalid search response.",
     }
     assert [call.kwargs["url"] for call in http.call_args_list] == [
         "https://api.tavily.com/search",
         "https://google.serper.dev/search",
         "https://api.bing.microsoft.com/v7.0/search",
+        "https://www.searchapi.io/api/v1/search",
         DUCKDUCKGO_URL,
     ]
 
@@ -532,7 +691,7 @@ def test_config_summary_redacts_keys(monkeypatch):
     summary = summarize_search_config()
     assert summary == {
         "provider": "auto",
-        "resolved_chain": ["tavily", "serper", "bing", *KEYLESS],
+        "resolved_chain": ["tavily", "serper", "bing", "searchapi", *KEYLESS],
         "api_key_configured": dict.fromkeys(KEYS, True),
     }
     assert all(value not in json.dumps(summary) for value in keys.values())

@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from html import escape
@@ -14,6 +15,7 @@ from bs4 import BeautifulSoup
 
 DEFAULT_TIMEOUT = 8.0
 DEFAULT_MAX_RESULTS = 10
+SEARCHAPI_RESOLVE_BUDGET = 30.0
 ProviderSelection = str | Sequence[str] | None
 
 
@@ -130,6 +132,82 @@ def _bing(query: str, limit: int, timeout: float, api_key: str) -> list[SearchRe
         if isinstance(pages, dict)
         else []
     )
+
+
+def _searchapi(
+    query: str, limit: int, timeout: float, api_key: str
+) -> list[SearchResult]:
+    response = requests.get(
+        "https://www.searchapi.io/api/v1/search",
+        headers={"Authorization": f"Bearer {api_key}"},
+        params={"engine": "google_light", "q": query},
+        timeout=timeout,
+        allow_redirects=False,
+    )
+    data = _json_object(response)
+    if error := data.get("error"):
+        if error == "Google didn't return any results.":
+            return []
+        raise ValueError("SearchApi reported an error")
+    records = _records(data.get("organic_results"))[:limit]
+    if _env_flag("SEARCHAPI_RESOLVE_LINKS", default=True):
+        _searchapi_resolve(records, api_key)
+    return _web_results(records, "searchapi", url_field="link", published_field="date")
+
+
+def _env_flag(name: str, *, default: bool) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    return value not in ("0", "false", "no", "off") if value else default
+
+
+def _searchapi_resolve(records: list[dict[str, Any]], api_key: str) -> None:
+    """Swap google.com/goto redirects for publisher URLs in place.
+
+    The redirects often open a Google page instead of the site. This step is best
+    effort: a link that is not resolved within the budget keeps its redirect.
+    """
+    pending = {
+        str(index): token
+        for index, record in enumerate(records)
+        if isinstance(token := record.get("link_token"), str) and token
+    }
+    deadline = time.monotonic() + SEARCHAPI_RESOLVE_BUDGET
+    stalled = 0
+    while pending and stalled < 2 and (left := deadline - time.monotonic()) > 0:
+        try:
+            response = requests.post(
+                "https://www.searchapi.io/api/v1/search",
+                headers={"Authorization": f"Bearer {api_key}"},
+                params={"engine": "google_resolve"},
+                json={
+                    "results": [
+                        {"id": key, "link_token": token}
+                        for key, token in pending.items()
+                    ]
+                },
+                timeout=left,
+                allow_redirects=False,
+            )
+            data = _json_object(response)
+        except (requests.exceptions.RequestException, ValueError):
+            return
+        waiting = {}
+        for item in _records(data.get("results")):
+            key, token = item.get("id"), item.get("link_token")
+            if not isinstance(key, str) or key not in pending or item.get("error"):
+                continue
+            if isinstance(token, str) and token:
+                waiting[key] = token
+            elif url := _web_url(item.get("link")):
+                records[int(key)]["link"] = url
+        stalled = stalled + 1 if len(waiting) == len(pending) else 0
+        pending = waiting
+        if pending and stalled < 2:
+            retry_after = data.get("retry_after")
+            delay = max(retry_after, 1) if type(retry_after) in (int, float) else 1
+            if delay >= deadline - time.monotonic():
+                return
+            time.sleep(delay)
 
 
 def _duckduckgo(
@@ -267,6 +345,7 @@ _PROVIDERS = {
     "tavily": _Provider(_tavily, "TAVILY_API_KEY", requires_key=True),
     "serper": _Provider(_serper, "SERPER_API_KEY", requires_key=True),
     "bing": _Provider(_bing, "BING_API_KEY", requires_key=True),
+    "searchapi": _Provider(_searchapi, "SEARCHAPI_API_KEY", requires_key=True),
     "duckduckgo": _Provider(_duckduckgo),
     "semantic_scholar": _Provider(_semantic_scholar, "SEMANTIC_SCHOLAR_API_KEY"),
     "arxiv": _Provider(_arxiv),
