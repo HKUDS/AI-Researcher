@@ -5,6 +5,7 @@ from research_agent.inno.workflow.flowgraph import Graph
 from litellm import completion
 from research_agent.llm_config import DEFAULT_COMPLETION_MODEL, build_completion_kwargs
 from research_agent.response_utils import parse_json_object
+from research_agent.token_budget import get_active_tracker
 
 def transfer_fschema_to_dict(fschema: Dict) -> Dict:
     """
@@ -87,9 +88,16 @@ You should complete the workflow graph in the following way:
         }
     }
     model = os.getenv("CHEEP_MODEL") or os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
-    response = completion(**build_completion_kwargs(
-        model, extra_kwargs={"messages": messages, "response_format": response_format}
-    ))
+    params = build_completion_kwargs(model, extra_kwargs={"messages": messages, "response_format": response_format})
+    tracker = get_active_tracker()
+    if tracker is not None:
+        tracker.check_budget()
+    response = completion(**params)
+    if tracker is not None:
+        tracker.record_response(
+            response, model=params["model"], source="workflow_designer", messages=messages,
+            api_base=params.get("api_base"),
+        )
     result = parse_json_object(response.choices[0].message.content, context="Workflow designer")
     return workflow if result is None else result
 if __name__ == '__main__':

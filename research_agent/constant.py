@@ -10,6 +10,8 @@ from research_agent.llm_config import (
     resolve_provider_config,
 )
 
+from research_agent.token_budget import BudgetConfig
+
 load_dotenv()  # 加载.env文件
 # utils: 
 def str_to_bool(value):
@@ -49,6 +51,13 @@ PLATFORM = os.getenv("PLATFORM", "linux/amd64")
 EXECUTION_MODE = resolve_execution_mode()
 LOCAL_PYTHON = os.getenv("LOCAL_PYTHON", "")
 COMMAND_TIMEOUT = command_timeout(os.getenv("COMMAND_TIMEOUT", str(DEFAULT_TIMEOUT)))
+
+_budget_config = BudgetConfig.from_env()
+MAX_TOKENS_BUDGET = _budget_config.max_tokens
+MAX_COST_USD = _budget_config.max_cost_usd
+BUDGET_WARN_RATIO = _budget_config.warn_ratio
+TOKEN_USAGE_LOG = _budget_config.log_each_call
+TOKEN_USAGE_REPORT_PATH = _budget_config.report_path
 
 COMPLETION_MODEL = os.getenv('COMPLETION_MODEL') or DEFAULT_COMPLETION_MODEL
 EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL') or DEFAULT_EMBEDDING_MODEL

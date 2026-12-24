@@ -17,6 +17,7 @@ import re  # For regular expression operations
 import random
 import global_state
 import base64
+from research_agent.token_budget import BudgetExceededError, format_usage_status
 
 os.environ["PYTHONIOENCODING"] = "utf-8"
 
@@ -468,10 +469,16 @@ def run_ai_researcher(question: str, reference: str, example_module: str) -> Tup
         load_env_vars()
         logging.info("Starting research module %s", mode)
         answer = main_ai_researcher(question, reference, mode)
+    except BudgetExceededError as error:
+        logging.info("Research module %s stopped: %s", mode, error)
+        return (f"Research run stopped: {error}", format_usage_status(error.snapshot), f"❌ Error: {error}")
     except Exception as error:
         logging.exception("Research module %s failed", mode)
         return (f"Research run failed: {error}", "0", f"❌ Error: {error}")
-    return (answer, "Completion tokens: 0 | Prompt tokens: 0 | Total: 0", "✅ Successfully completed")
+    summary = global_state.LAST_USAGE_SUMMARY
+    if summary is None and (tracker := global_state.ACTIVE_USAGE_TRACKER) is not None:
+        summary = tracker.snapshot()
+    return (answer, format_usage_status(summary), "✅ Successfully completed")
 
 
 def process_with_live_logs(question, reference, module_name, state, last_index):
@@ -501,17 +508,24 @@ def process_with_live_logs(question, reference, module_name, state, last_index):
     yield update("Processing...", "running")
     while True:
         try:
-            _, _, status = results.get(timeout=1)
+            _, usage, status = results.get(timeout=1)
         except queue.Empty:
             if worker.is_alive():
-                yield update("Processing...", "running")
+                status = "Processing..."
+                tracker = global_state.ACTIVE_USAGE_TRACKER
+                if tracker is not None and tracker.calls > 0:
+                    status += f" | {tracker.format_status_bar()}"
+                yield update(status, "running")
                 continue
             try:
                 # The worker may finish between the timed wait and is_alive().
-                _, _, status = results.get_nowait()
+                _, usage, status = results.get_nowait()
             except queue.Empty:
                 status = "❌ Error: Research worker exited without a result"
+                usage = "0"
         indicator = "error" if status.startswith("❌") else "success"
+        if usage and usage != "0":
+            status += f" | {usage}"
         yield update(status, indicator, final=True)
         return
 
@@ -668,7 +682,10 @@ def is_api_related(key: str) -> bool:
     Returns:
         bool: 是否与API相关
     """
-    if key.upper() in {"LLM_PROVIDER", "COMPLETION_MODEL", "CHEEP_MODEL", "EMBEDDING_MODEL", "EXECUTION_MODE", "LOCAL_PYTHON"}:
+    if key.upper() in {
+        "LLM_PROVIDER", "COMPLETION_MODEL", "CHEEP_MODEL", "EMBEDDING_MODEL", "EXECUTION_MODE", "LOCAL_PYTHON",
+        "MAX_TOKENS_BUDGET", "MAX_COST_USD", "BUDGET_WARN_RATIO", "TOKEN_USAGE_LOG", "TOKEN_USAGE_REPORT_PATH",
+    }:
         return True
 
     # API相关的关键词
