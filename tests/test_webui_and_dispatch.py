@@ -17,11 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def web(monkeypatch):
+def web(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "gradio", ModuleType("gradio"))
     handlers = runpy.run_path(str(ROOT / "web_ai_researcher.py"))
     web_globals = handlers["run_ai_researcher"].__globals__
-    monkeypatch.setitem(web_globals, "load_env_vars", Mock())
+    monkeypatch.setitem(web_globals, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setitem(web_globals, "LOG_DIR", tmp_path / "logs")
     return web_globals
 
 
@@ -32,7 +33,7 @@ def runners(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "PROJECT_DIR", project)
     monkeypatch.setattr(launcher, "ENV_FILE", project / ".env")
     monkeypatch.setattr(os, "environ", {})
-    monkeypatch.setitem(sys.modules, "research_agent.constant", SimpleNamespace(COMPLETION_MODEL="offline-model"))
+    monkeypatch.setenv("COMPLETION_MODEL", "offline-model")
 
     def check_running(*args):
         assert global_state.INIT_FLAG is True
@@ -104,31 +105,31 @@ def test_gradio_stream_reports_error_and_allows_a_second_run(web, runners, monke
     plan, _ = runners
     cwd = Path.cwd()
     plan.side_effect = RuntimeError("failed <during setup>")
-    monkeypatch.setitem(web, "get_latest_logs", lambda state, offset, **_: ([("Prompt", "Log")], offset + 1))
+    message = {"role": "assistant", "content": "Log"}
+    monkeypatch.setitem(web, "get_latest_logs", lambda state, offset, **_: ([message], offset + 1))
 
-    failed = list(web["process_with_live_logs"]("idea", "papers", "Method Design", [], 0))
+    failed = list(web["process_with_live_logs"]("idea", "papers", "Method Design"))
 
-    assert "Processing..." in failed[0][1]
-    state, status, logs, _, cursor = failed[-1]
+    assert "Processing..." in failed[0][0]
+    status, logs = failed[-1]
     assert "status-error" in status
     assert "failed &lt;during setup&gt;" in status
-    assert state == logs == [("Prompt", "Log")]
-    assert cursor > 0
+    assert logs == [message]
     assert global_state.START_FLAG is global_state.INIT_FLAG is False
     assert Path.cwd() == cwd
 
     plan.side_effect = None
-    succeeded = list(web["process_with_live_logs"]("idea", "papers", "Method Design", state, cursor))
-    assert "status-success" in succeeded[-1][1]
-    assert succeeded[-1][0] == state
+    succeeded = list(web["process_with_live_logs"]("idea", "papers", "Method Design"))
+    assert "status-success" in succeeded[-1][0]
+    assert succeeded[-1][1] == [message]
 
 
-def test_gradio_reports_validation_and_survives_a_log_failure(web, monkeypatch):
+def test_gradio_reports_validation_without_starting_a_run(web, monkeypatch):
     log_reader = Mock(side_effect=ValueError("broken log"))
     monkeypatch.setitem(web, "get_latest_logs", log_reader)
 
-    updates = list(web["process_with_live_logs"](" ", "", "Method Design", [], 0))
+    updates = list(web["process_with_live_logs"](" ", "", "Method Design"))
 
-    assert "status-error" in updates[-1][1]
-    assert "A research idea is required" in updates[-1][1]
-    web["load_env_vars"].assert_not_called()
+    assert "status-error" in updates[-1][0]
+    assert "A research idea is required" in updates[-1][0]
+    log_reader.assert_not_called()

@@ -144,12 +144,12 @@ class MetaChain:
         log_path: path of log file, None
         """
         self.usage_tracker = usage_tracker
-        if logger:
+        if log_path is None and logger is not None:
             self.logger = logger
-        elif isinstance(log_path, MetaChainLogger):
-            self.logger = log_path
-        else:
+        elif isinstance(log_path, str) or log_path is None:
             self.logger = MetaChainLogger(log_path=log_path)
+        else:
+            self.logger = log_path
         if self.logger.log_path is None: self.logger.info("[Warning] Not specific log path, so log will not be saved", "...", title="Log Path", color="light_cyan3")
         else: self.logger.info("Log file is saved to", self.logger.log_path, "...", title="Log Path", color="light_cyan3")
 

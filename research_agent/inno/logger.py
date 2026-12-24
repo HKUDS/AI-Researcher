@@ -140,7 +140,8 @@ if DEFAULT_LOG:
         # logger = MetaChainLogger(log_path=LOG_PATH)
         LoggerManager.set_logger(MetaChainLogger(log_path=LOG_PATH))
     # logger.info("Log file is saved to", logger.log_path, "...", title="Log Path", color="light_cyan3")
-    LoggerManager.get_logger().info("Log file is saved to", 
+    if LOG_PATH != "":
+        LoggerManager.get_logger().info("Log file is saved to",
                                   LoggerManager.get_logger().log_path, "...", 
                                   title="Log Path", color="light_cyan3")
 else:

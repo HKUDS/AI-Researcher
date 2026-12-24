@@ -8,6 +8,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from benchmark_collection.utils.openai_utils import GPTClient
 from paper_agent.section_composer import SectionComposer, setup_logging
 
+logger = logging.getLogger(__name__)
+
 class IntroductionComposer(SectionComposer):
     def __init__(self, research_field: str, structure_iterations: int = 3):
         super().__init__(research_field, "introduction", structure_iterations)
@@ -20,7 +22,7 @@ class IntroductionComposer(SectionComposer):
             with open(section_path, 'r', encoding='utf-8') as f:
                 return f.read()
         except FileNotFoundError:
-            logging.warning(f"Section file {section_path} not found")
+            logger.warning(f"Section file {section_path} not found")
             return ""
 
     def find_task1_content(self, benchmark_path: str, target_paper: str) -> str:
@@ -35,10 +37,10 @@ class IntroductionComposer(SectionComposer):
             #         return paper.get('task1', '')
             return benchmark_data['task1']
             
-            logging.warning(f"No matching paper found for: {target_paper}")
+            logger.warning(f"No matching paper found for: {target_paper}")
             return ""
         except Exception as e:
-            logging.error(f"Error reading benchmark file: {str(e)}")
+            logger.error(f"Error reading benchmark file: {str(e)}")
             return ""
 
     async def generate_or_revise_structure(self, content, current_structure, iteration):
@@ -53,7 +55,7 @@ Content to analyze:
 
 Guidelines for structure generation:
 1. STRUCTURE FORMAT:
-   \section{{Introduction}}
+   \\section{{Introduction}}
    
    % [Research Background]
    % - Problem statement
@@ -108,7 +110,7 @@ Writing Guidelines:
    - Begin with broad context of the research area
    - Clearly define the studied problem
    - Present existing methods objectively, categorized in 1-3 research lines. Clearly state the relationship between different research lines
-   - Use citations extensively (\cite{{}})
+   - Use citations extensively (\\cite{{}})
 
 2. RESEARCH MOTIVATION (1-2 paragraphs):
    - Identify clear gaps in existing work (you may use some concrete examples)
@@ -124,7 +126,7 @@ Writing Guidelines:
    - This part should be long enough
 
 4. CONTRIBUTIONS:
-   - Use \begin{{itemize}} environment
+   - Use \\begin{{itemize}} environment
    - List 3-4 concrete contributions
    - Be specific but not technical
    - Highlight novelty and significance
@@ -203,10 +205,10 @@ Output the revised introduction section incorporating all these improvements. Re
         
         if structure_checkpoint:
             structure = structure_checkpoint["final_structure"]
-            logging.info("Loaded structure from checkpoint")
+            logger.info("Loaded structure from checkpoint")
         else:
             for iteration in range(self.structure_iterations):
-                logging.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
+                logger.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
                 
                 structure = await self.generate_or_revise_structure(
                     content_bundle, structure, iteration + 1)
@@ -240,7 +242,7 @@ Output the revised introduction section incorporating all these improvements. Re
         
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(final_introduction)
-        logging.info(f"Saved final introduction to {output_path}")
+        logger.info(f"Saved final introduction to {output_path}")
 
         return final_introduction
 
@@ -254,9 +256,9 @@ async def introduction_composing(research_field: str, instance_id: str):
     benchmark_path = f'./benchmark/final/{research_field}/{instance_id}.json'
     try:
         introduction = await composer.compose_section(benchmark_path, instance_id)
-        logging.info("Introduction composition completed")
+        logger.info("Introduction composition completed")
     except Exception as e:
-        logging.error(f"Error during introduction composition: {str(e)}")
+        logger.error(f"Error during introduction composition: {str(e)}")
         raise
 
 if __name__ == "__main__":

@@ -422,16 +422,16 @@ def test_webui_shows_live_usage_while_worker_is_running(web, runners, monkeypatc
 
     plan.side_effect = run
     monkeypatch.setitem(web, "get_latest_logs", lambda state, offset, **_: (state, offset))
-    updates = web["process_with_live_logs"]("idea", "references", launcher.DETAILED_IDEA_MODE, [], 0)
+    updates = web["process_with_live_logs"]("idea", "references", launcher.DETAILED_IDEA_MODE)
     try:
-        assert "Processing..." in next(updates)[1]
+        assert "Processing..." in next(updates)[0]
         assert recorded.wait(timeout=5)
-        live = next(updates)[1]
+        live = next(updates)[0]
         assert "Processing... | Prompt tokens: 6" in live
         assert "Cost: $0.0050" in live
     finally:
         finish.set()
-        terminal = next(updates)[1]
+        terminal = next(updates)[0]
         updates.close()
     assert "Successfully completed | Prompt tokens: 6" in terminal
     assert global_state.ACTIVE_USAGE_TRACKER is None

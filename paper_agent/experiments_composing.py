@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import json
 import asyncio
 import logging
@@ -6,7 +7,9 @@ from tqdm import tqdm
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from benchmark_collection.utils.openai_utils import GPTClient
-from paper_agent.section_composer import SectionComposer, setup_logging
+from paper_agent.section_composer import SectionComposer, research_artifacts, setup_logging
+
+logger = logging.getLogger(__name__)
 
 class ExperimentsComposer(SectionComposer):
     def __init__(self, research_field: str, structure_iterations: int = 3, gpt_model='gpt-4o-mini-2024-07-18'):
@@ -37,7 +40,7 @@ class ExperimentsComposer(SectionComposer):
                                 'content': content
                             })
                     except Exception as e:
-                        logging.error(f"Error reading file {f}: {str(e)}")
+                        logger.error(f"Error reading file {f}: {str(e)}")
                 current_dir.append(f)
             
             if current_dir or dirs:
@@ -75,15 +78,15 @@ Guidelines for structure generation:
    b) Multiple Results subsections (each focusing on different experimental aspects)
 
 2. SECTION HIERARCHY:
-   \section{{Experiments}}
-   \subsection{{Experimental Settings}}
-   \subsubsection{{Datasets and Preprocessing}}
-   \subsubsection{{Evaluation Metrics}}
-   \subsubsection{{Baselines}}
-   \subsubsection{{Implementation Details}}
+   \\section{{Experiments}}
+   \\subsection{{Experimental Settings}}
+   \\subsubsection{{Datasets and Preprocessing}}
+   \\subsubsection{{Evaluation Metrics}}
+   \\subsubsection{{Baselines}}
+   \\subsubsection{{Implementation Details}}
    
-   \subsection{{Main Performance Comparison}}
-   \subsection{{Ablation Studies}}
+   \\subsection{{Main Performance Comparison}}
+   \\subsection{{Ablation Studies}}
    [Additional experimental subsections based on project files...]
 
 3. REQUIRED COMMENTS:
@@ -166,7 +169,7 @@ Output the complete LaTeX structure with actual results filled in, keeping all o
         writing_template = self.get_random_template()
         
         prompt = f"""Write or revise the following subsection of the experiments section:
-\subsection{{{subsection}}}
+\\subsection{{{subsection}}}
 
 CURRENT TEXT (if any):
 {current_text}
@@ -271,7 +274,7 @@ Output the revised experiments section incorporating all these improvements. Rep
         os.makedirs(checkpoint_dir, exist_ok=True)
 
         # Get project directory
-        workplace_dir = os.path.join(proj_dir, 'workplace/project/')
+        workplace_dir = Path(proj_dir) / 'project'
         # model_dir = os.path.join(workplace_dir, 'model/')
         
         # Read project structure and contents
@@ -282,11 +285,15 @@ Output the revised experiments section incorporating all these improvements. Rep
 
         # Focus on experiment-related agent files
         agent_files = [
+            'machine_learning_agent_iter_submit.json',
             'experiment_analysis_agent_iter_refine_1.json',
             'machine_learning_agent_iter_refine_1.json',
             'experiment_analysis_agent_iter_refine_2.json',
             'machine_learning_agent_iter_refine_2.json',
         ]
+        agent_files = [name for name in agent_files if (Path(agent_dir) / name).is_file()]
+        if not agent_files:
+            raise ValueError("The research run has no saved agent output for this paper section.")
 
         # Step 1: Iterative structure generation
         structure = ""
@@ -294,15 +301,14 @@ Output the revised experiments section incorporating all these improvements. Rep
         
         if structure_checkpoint:
             structure = structure_checkpoint["final_structure"]
-            logging.info("Loaded structure from checkpoint")
-            exit()
+            logger.info("Loaded structure from checkpoint")
         else:
             for iteration in range(self.structure_iterations + 1):
                 if iteration < self.structure_iterations:
                     temp_func = self.generate_or_revise_structure
                 else:
                     temp_func = self.find_and_fill_results
-                logging.info(f"Structure iteration {iteration + 1}/{self.structure_iterations + 1}")
+                logger.info(f"Structure iteration {iteration + 1}/{self.structure_iterations + 1}")
                 
                 for idx, agent_file in enumerate(tqdm(agent_files, desc="Processing agent files")):
                     with open(os.path.join(agent_dir, agent_file), 'r') as f:
@@ -328,7 +334,7 @@ Output the revised experiments section incorporating all these improvements. Rep
         
         if subsection_checkpoint:
             subsection_contents = subsection_checkpoint
-            logging.info("Loaded subsection contents from checkpoint")
+            logger.info("Loaded subsection contents from checkpoint")
         else:
             for subsection_id, subsection in enumerate(tqdm(subsections, desc="Detailizing subsections")):
                 experiments_part = ''
@@ -369,7 +375,7 @@ Output the revised experiments section incorporating all these improvements. Rep
         
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(final_experiments)
-        logging.info(f"Saved final experiments to {output_path}")
+        logger.info(f"Saved final experiments to {output_path}")
 
         return final_experiments
 
@@ -378,22 +384,14 @@ async def experiments_composing(research_field: str, instance_id: str):
     
     composer = ExperimentsComposer(research_field=research_field, structure_iterations=1)#, gpt_model='o1-mini-2024-09-12')
     
-    proj_dir = f'./paper_agent/{research_field}/{instance_id}/'
-    # target_paper = 'Heterogeneous Graph Contrastive Learning for Recommendation'
-    cache_dirs = [d for d in os.listdir(proj_dir) if d.startswith('cache_')]
-    if not cache_dirs:
-        raise ValueError("No cache directory found")
-    agent_dir = os.path.join(proj_dir, cache_dirs[-1], 'agents')
-    
-    # model_dir = os.path.join(proj_dir, 'workplace/project/model/')
-    benchmark_path = f'./benchmark/final/{research_field}/{instance_id}.json'
-    
+    agent_dir, workplace = research_artifacts(research_field, instance_id)
+    benchmark_path = f"./benchmark/final/{research_field}/{instance_id}.json"
     try:
         experiments = await composer.compose_section(
-            agent_dir, proj_dir, benchmark_path, instance_id)
-        logging.info("Experiments composition completed")
+            agent_dir, workplace, benchmark_path, instance_id)
+        logger.info("Experiments composition completed")
     except Exception as e:
-        logging.error(f"Error during experiments composition: {str(e)}")
+        logger.error(f"Error during experiments composition: {str(e)}")
         raise
 
 if __name__ == "__main__":

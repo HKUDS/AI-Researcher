@@ -27,7 +27,10 @@
 
 import os
 import importlib
+import logging
 from research_agent.inno.registry import registry
+
+logger = logging.getLogger(__name__)
 
 def import_tools_recursively(base_dir: str, base_package: str):
     """Recursively import all tools in .py files
@@ -53,8 +56,14 @@ def import_tools_recursively(base_dir: str, base_package: str):
                 
                 try:
                     importlib.import_module(module_path)
-                except Exception as e:
-                    print(f"Warning: Failed to import {module_path}: {e}")
+                except ModuleNotFoundError as error:
+                    if error.name in {"browsergym", "gymnasium", "playwright", "chromadb", "sentence_transformers",
+                                      "tree_sitter", "docling", "pdfminer", "PIL"}:
+                        logger.debug("Optional tool %s unavailable: %s", module_path, error.name)
+                    else:
+                        logger.warning("Failed to import %s: %s", module_path, error)
+                except Exception as error:
+                    logger.warning("Failed to import %s: %s", module_path, error)
 
 # get the current directory and import all tools
 current_dir = os.path.dirname(__file__)

@@ -9,6 +9,8 @@ from benchmark_collection.utils.openai_utils import GPTClient
 from paper_agent.section_composer import SectionComposer, setup_logging
 import shutil
 
+logger = logging.getLogger(__name__)
+
 class AbstractComposer(SectionComposer):
     def __init__(self, research_field: str, structure_iterations: int = 2):
         super().__init__(research_field, "abstract", structure_iterations)
@@ -21,7 +23,7 @@ class AbstractComposer(SectionComposer):
             with open(section_path, 'r', encoding='utf-8') as f:
                 return f.read()
         except FileNotFoundError:
-            logging.warning(f"Section file {section_path} not found")
+            logger.warning(f"Section file {section_path} not found")
             return ""
 
     async def generate_or_revise_structure(self, content, current_structure, iteration):
@@ -36,7 +38,7 @@ Content to analyze:
 
 Guidelines for structure generation:
 1. STRUCTURE FORMAT:
-   \begin{{abstract}}
+   \\begin{{abstract}}
    
    % [Problem Context]
    % - Research area and problem statement
@@ -50,7 +52,7 @@ Guidelines for structure generation:
    % - Key experimental findings
    % - Practical significance
    
-   \end{{abstract}}
+   \\end{{abstract}}
 
 2. CONTENT REQUIREMENTS:
    - Keep structure focused and concise
@@ -159,10 +161,10 @@ Output the revised abstract section incorporating all these improvements. Reply 
         
         if structure_checkpoint:
             structure = structure_checkpoint["final_structure"]
-            logging.info("Loaded structure from checkpoint")
+            logger.info("Loaded structure from checkpoint")
         else:
             for iteration in range(self.structure_iterations):
-                logging.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
+                logger.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
                 structure = await self.generate_or_revise_structure(
                     content_bundle, structure, iteration + 1)
                 self.write_temp_log(structure, f"iteration_{iteration+1}_final")
@@ -194,7 +196,7 @@ Output the revised abstract section incorporating all these improvements. Reply 
         
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(final_abstract)
-        logging.info(f"Saved final abstract to {output_path}")
+        logger.info(f"Saved final abstract to {output_path}")
 
         return final_abstract
 
@@ -206,9 +208,9 @@ async def abstract_composing(research_field: str, instance_id: str):
     
     try:
         abstract = await composer.compose_section(instance_id)
-        logging.info("Abstract composition completed")
+        logger.info("Abstract composition completed")
     except Exception as e:
-        logging.error(f"Error during abstract composition: {str(e)}")
+        logger.error(f"Error during abstract composition: {str(e)}")
         raise
 
 if __name__ == "__main__":
