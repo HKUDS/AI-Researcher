@@ -9,6 +9,7 @@ from typing import Optional
 import datetime
 import global_state
 from research_agent.response_utils import first_completion_choice, resolve_completion, response_field
+from research_agent.token_budget import BudgetExceededError, get_active_tracker
 
 def count_tokens(text: str, model: str = "gpt-4") -> int:
     try:
@@ -21,15 +22,15 @@ def count_tokens(text: str, model: str = "gpt-4") -> int:
 
 class GPTClient:
     def __init__(self, api_key: str = None, model: str = 'gpt-4o-mini-2024-07-18'):# 'gpt-4o-mini-2024-07-18'):# 'o1-mini-2024-09-12'):
+        self.api_base = os.getenv('API_BASE_URL')
         if api_key is None:
             api_key = os.getenv('OPENAI_API_KEY')
-            api_url = os.getenv('API_BASE_URL')
             if api_key is None:
                 raise ValueError("API key must be provided or set in OPENAI_API_KEY environment variable")
         
         self.client = openai.AsyncClient(
             api_key=api_key,
-            base_url=api_url,
+            base_url=self.api_base,
             timeout=240.0,
             max_retries=0
         )
@@ -43,6 +44,9 @@ class GPTClient:
         max_tries=5
     )
     async def _get_response(self, messages: list, temperature: float, max_tokens: int) -> Optional[str]:
+        tracker = get_active_tracker()
+        if tracker is not None:
+            tracker.check_budget()
         try:
             completion = await resolve_completion(self.client.chat.completions.create(
                 model=self.model,
@@ -50,11 +54,18 @@ class GPTClient:
                 # temperature=temperature,
                 # max_tokens=max_tokens
             ))
+            if tracker is not None:
+                tracker.record_response(
+                    completion, model=self.model, source="Paper Agent", messages=messages,
+                    api_base=getattr(self, "api_base", None),
+                )
             choice = first_completion_choice(completion)
             content = response_field(response_field(choice, "message"), "content")
             if content is not None and not isinstance(content, str):
                 raise TypeError("Paper Agent expected text content from the chat completion. Check the client's response format.")
             return content
+        except BudgetExceededError:
+            raise
         except Exception as e:
             print(f"Error in API call: {str(e)}")
             raise
@@ -162,9 +173,13 @@ class GPTClient:
                         return None
                     print(f"Attempt {attempt + 1} failed, retrying after delay...")
                     await asyncio.sleep(5 * (attempt + 1))
+                except BudgetExceededError:
+                    raise
                 except Exception as e:
                     print(f"Unexpected error: {str(e)}")
                     return None
+        except BudgetExceededError:
+            raise
         except Exception as e:
             print(f"Error in chat method: {str(e)}")
             return None

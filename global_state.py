@@ -4,6 +4,8 @@ from threading import Lock
 LOG_PATH = ""
 
 RUN_LOCK = Lock()
+ACTIVE_USAGE_TRACKER = None
+LAST_USAGE_SUMMARY = None
 INTERACTIVE_CACHE = ContextVar("interactive_cache", default=True)
 
 START_FLAG = False

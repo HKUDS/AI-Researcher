@@ -6,6 +6,8 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 ### Added
 
+- Track chat tokens and estimated USD costs in real time for research and paper generation, with optional JSON or JSONL reports and per-run token and cost limits that stop further requests when reached. [#49](https://github.com/HKUDS/AI-Researcher/issues/49)
+
 - Added research-agent configuration for OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Ollama, vLLM, and custom OpenAI-compatible endpoints. [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
 - Added configurable web and academic search with Tavily, Serper, legacy Bing, DuckDuckGo, Semantic Scholar, and arXiv. [#24](https://github.com/HKUDS/AI-Researcher/issues/24)
 - Added native execution with `EXECUTION_MODE=local` and automatic Docker detection with `EXECUTION_MODE=auto`. Local execution uses the current Python environment or `LOCAL_PYTHON`. [#12](https://github.com/HKUDS/AI-Researcher/issues/12)

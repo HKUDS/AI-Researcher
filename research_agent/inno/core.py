@@ -1,6 +1,7 @@
 # Standard library imports
 import copy
 import json
+from inspect import isawaitable
 from collections import defaultdict
 from collections.abc import Mapping
 from typing import List, Callable, Union
@@ -41,6 +42,7 @@ from research_agent.response_utils import (
 )
 from research_agent.constant import NOT_SUPPORT_SENDER, MUST_ADD_USER, NOT_SUPPORT_FN_CALL, NOT_USE_FN_CALL
 from research_agent.llm_config import build_completion_kwargs
+from research_agent.token_budget import BudgetExceededError, TokenBudgetTracker, get_active_tracker
 from research_agent.inno.fn_call_converter import convert_tools_to_description, convert_non_fncall_messages_to_fncall_messages, SYSTEM_PROMPT_SUFFIX_TEMPLATE, convert_fn_messages_to_non_fn_messages, interleave_user_into_messages
 from research_agent.inno.memory.utils import encode_string_by_tiktoken, decode_tokens_by_tiktoken
 import re
@@ -61,7 +63,7 @@ def should_retry_error(retry_state: RetryCallState):
         return False
         
     exception = retry_state.outcome.exception()
-    if exception is None:
+    if exception is None or isinstance(exception, BudgetExceededError):
         return False
         
     print(f"Caught exception: {type(exception).__name__} - {str(exception)}")
@@ -134,10 +136,14 @@ def truncate_message(message: str) -> str:
         return message
 
 class MetaChain:
-    def __init__(self, log_path: Union[str, None, MetaChainLogger] = None):
+    def __init__(
+        self, log_path: Union[str, None, MetaChainLogger] = None,
+        usage_tracker: TokenBudgetTracker | None = None,
+    ):
         """
         log_path: path of log file, None
         """
+        self.usage_tracker = usage_tracker
         if logger:
             self.logger = logger
         elif isinstance(log_path, MetaChainLogger):
@@ -146,6 +152,17 @@ class MetaChain:
             self.logger = MetaChainLogger(log_path=log_path)
         if self.logger.log_path is None: self.logger.info("[Warning] Not specific log path, so log will not be saved", "...", title="Log Path", color="light_cyan3")
         else: self.logger.info("Log file is saved to", self.logger.log_path, "...", title="Log Path", color="light_cyan3")
+
+    def _resolve_tracker(self) -> TokenBudgetTracker | None:
+        return self.usage_tracker if self.usage_tracker is not None else get_active_tracker()
+
+    def _record_completion(self, tracker, response, agent, params):
+        tracker.record_response(
+            response, model=params["model"], source=agent.name, messages=params["messages"],
+            api_base=params.get("api_base"),
+            log_call=lambda line: self.logger.info(line, title="Token Usage", color="cyan"),
+            log_warning=lambda line: self.logger.info(line, title="Budget Warning", color="yellow"),
+        )
 
     def get_chat_completion(
         self,
@@ -195,7 +212,14 @@ class MetaChain:
         if tools and create_model.removeprefix("openai/").startswith("gpt"):
             create_params["parallel_tool_calls"] = agent.parallel_tool_calls
 
-        return completion(**build_completion_kwargs(create_model, extra_kwargs=create_params))
+        create_params = build_completion_kwargs(create_model, extra_kwargs=create_params)
+        tracker = self._resolve_tracker()
+        if tracker is not None:
+            tracker.check_budget()
+        response = completion(**create_params)
+        if tracker is not None and not stream and not isawaitable(response):
+            self._record_completion(tracker, response, agent, create_params)
+        return response
 
     def handle_function_result(self, result, debug) -> Result:
         match result:
@@ -253,6 +277,8 @@ class MetaChain:
                 if __CTX_VARS_NAME__ in func.__code__.co_varnames:
                     args = {**args, __CTX_VARS_NAME__: context_variables}
                 raw_result = func(**args)
+            except BudgetExceededError:
+                raise
             except Exception as e:
                 self.logger.info(f"[Tool Call Error] The execution of tool {name} failed. Error: {e}", title="Tool Call Error", color="red")
                 partial_response.messages.append(
@@ -411,7 +437,8 @@ class MetaChain:
             "stream": stream,
         })
         routed_model = create_params["model"]
-        if routed_model not in NOT_USE_FN_CALL:
+        emulate_tool_calls = routed_model in NOT_USE_FN_CALL
+        if not emulate_tool_calls:
             
             # assert litellm.supports_function_calling(model = create_model) == True, f"Model {create_model} does not support function calling, please set `FN_CALL=False` to use non-function calling mode"
             NO_SENDER_MODE = False
@@ -427,7 +454,6 @@ class MetaChain:
 
             if tools and create_model.removeprefix("openai/").startswith("gpt"):
                 create_params["parallel_tool_calls"] = agent.parallel_tool_calls
-            completion_response = await resolve_completion(acompletion(**create_params))
         else:
             assert agent.tool_choice == "required", f"Non-function calling mode MUST use tool_choice = 'required' rather than {agent.tool_choice}"
             last_content = messages[-1].get("content") or ""
@@ -456,7 +482,13 @@ class MetaChain:
             create_params.pop("tools", None)
             create_params.pop("tool_choice", None)
             create_params["messages"] = messages
-            completion_response = await resolve_completion(acompletion(**create_params))
+        tracker = self._resolve_tracker()
+        if tracker is not None:
+            tracker.check_budget()
+        completion_response = await resolve_completion(acompletion(**create_params))
+        if tracker is not None and not stream:
+            self._record_completion(tracker, completion_response, agent, create_params)
+        if emulate_tool_calls:
             choice = first_completion_choice(completion_response)
             message = response_field(choice, "message")
             if message is None:
@@ -470,7 +502,6 @@ class MetaChain:
                     content=converted_message["content"], role="assistant",
                     tool_calls=[ChatCompletionMessageToolCall(**call) for call in message_tool_calls(converted_message)],
                 )
-        # response = await client.chat.completions.create(**create_params)
         return completion_response
 
     async def try_completion_with_truncation(self, agent, history, context_variables, model_override, stream, debug):
@@ -552,6 +583,9 @@ class MetaChain:
                 )
                 choice = first_completion_choice(completion_response)
                 message = response_field(choice, "message")
+            except BudgetExceededError as error:
+                self.logger.info(str(error), title="Budget Exceeded", color="red")
+                raise
             except Exception as e:
                 self.logger.info(f"Error: {e}", title="Error", color="red")
                 history.append({"role": "error", "content": f"Error: {e}"})
@@ -580,6 +614,9 @@ class MetaChain:
                     partial_response = self.handle_tool_calls(
                         tool_calls, active_agent.functions, context_variables, debug, handle_mm_func=active_agent.handle_mm_func
                     )
+                except BudgetExceededError as error:
+                    self.logger.info(str(error), title="Budget Exceeded", color="red")
+                    raise
                 except Exception as e:
                     self.logger.info(f"Error: {e}", title="Error", color="red")
                     history.append({"role": "error", "content": f"Error: {e}"})

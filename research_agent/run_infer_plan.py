@@ -30,6 +30,9 @@ from typing import List, Dict, Any, Union
 from research_agent.inno.logger import MetaChainLogger
 import importlib
 from research_agent.inno.environment.utils import setup_dataset
+from research_agent.token_budget import (
+    TokenBudgetTracker, add_budget_arguments, budget_env_with_overrides, get_active_tracker, track_usage_run,
+)
 # task_level = "task1"
 def warp_source_papers(source_papers):
     return "\n".join([f"Title: {source_paper['reference']}; You can use this paper in the following way: {source_paper['usage']}" for source_paper in source_papers])
@@ -52,6 +55,7 @@ def get_args():
     parser.add_argument("--category", type=str, default="vq")
     parser.add_argument("--references", help="Reference papers to use. Defaults to the benchmark references.")
     parser.add_argument("--ideas", help="Research idea to implement. Defaults to the benchmark task instructions.")
+    add_budget_arguments(parser)
     args = parser.parse_args()
     return args
 
@@ -91,8 +95,8 @@ def github_search(metadata: Dict) -> str:
     return github_result
 
 class InnoFlow(FlowModule):
-    def __init__(self, cache_path: str, log_path: Union[str, None, MetaChainLogger] = None, model: str = "gpt-4o-2024-08-06", code_env: DockerEnv | LocalSandbox | None = None, web_env: BrowserEnv = None, file_env: RequestsMarkdownBrowser = None):
-        super().__init__(cache_path, log_path, model)
+    def __init__(self, cache_path: str, log_path: Union[str, None, MetaChainLogger] = None, model: str = "gpt-4o-2024-08-06", code_env: DockerEnv | LocalSandbox | None = None, web_env: BrowserEnv = None, file_env: RequestsMarkdownBrowser = None, usage_tracker: TokenBudgetTracker | None = None):
+        super().__init__(cache_path, log_path, model, usage_tracker=usage_tracker)
         self.load_ins = ToolModule(load_instance, cache_path)
         self.git_search = ToolModule(github_search, cache_path)
         cheep_model = resolve_cheep_model()
@@ -473,6 +477,15 @@ Note that you should fully utilize the existing code in the directory `/{workpla
 #         print(refine_res)
         
 def main(args, ideas=None, references=None):
+    tracker = get_active_tracker()
+    if tracker is not None:
+        return _run_flow(args, ideas, references, tracker=tracker)
+    tracker = TokenBudgetTracker.from_env(budget_env_with_overrides(args))
+    with track_usage_run(tracker):
+        return _run_flow(args, ideas, references, tracker=tracker)
+
+
+def _run_flow(args, ideas, references, *, tracker):
     """
     MAX_ATTEMPTS
 
@@ -521,7 +534,7 @@ def main(args, ideas=None, references=None):
         setup_dataset(args.category, code_env.local_workplace)
         web_env = BrowserEnv(browsergym_eval_env = None, local_root=env_config.local_root, workplace_name=env_config.workplace_name)
         file_env = RequestsMarkdownBrowser(viewport_size=1024 * 4, local_root=env_config.local_root, workplace_name=env_config.workplace_name, downloads_folder=os.path.join(env_config.local_root, env_config.workplace_name, "downloads"))
-        flow = InnoFlow(cache_path="cache_" + instance_id + "_" + model_path, log_path="log_" + instance_id, code_env=code_env, web_env=web_env, file_env=file_env, model=args.model)
+        flow = InnoFlow(cache_path="cache_" + instance_id + "_" + model_path, log_path="log_" + instance_id, code_env=code_env, web_env=web_env, file_env=file_env, model=args.model, usage_tracker=tracker)
         asyncio.run(flow(instance_path=args.instance_path, task_level=args.task_level, local_root=local_root, workplace_name=args.workplace_name, max_iter_times=args.max_iter_times, category=args.category, ideas = ideas, references = references))
     finally:
         if isinstance(code_env, LocalSandbox):
