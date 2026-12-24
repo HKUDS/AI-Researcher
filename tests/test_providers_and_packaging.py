@@ -311,6 +311,7 @@ def test_package_metadata_keeps_core_dependencies_separate():
                   "Pillow", "python-pptx", "mammoth", "matplotlib"},
         "webui": {"gradio>=4.44.0,<6", "Flask", "uvicorn"},
         "rag": {"chromadb", "sentence-transformers", "docling", "pdfminer.six", "tree-sitter>=0.23.0"},
+        "webrouter": {"webrouter>=0.19,<0.20"},
         "dev": {"pytest>=8.0.0", "ruff>=0.8.0", "pre-commit"},
         "all": {"ai-researcher[browser,media,webui,rag]"},
     }
