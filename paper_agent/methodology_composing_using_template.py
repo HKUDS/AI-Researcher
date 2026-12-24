@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import json
 import asyncio
 import logging
@@ -8,7 +9,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 from benchmark_collection.utils.openai_utils import GPTClient
-from paper_agent.section_composer import SectionComposer, setup_logging
+from paper_agent.section_composer import SectionComposer, research_artifacts, setup_logging
+
+logger = logging.getLogger(__name__)
 
 class MethodologyComposer(SectionComposer):
     def __init__(self, research_field: str, structure_iterations: int = 3):
@@ -39,13 +42,13 @@ Guidelines for structure generation:
    - Exclude experimental settings, configurations, and evaluation procedures (which may probably occure in the content. Ignore them)
 
 2. SECTION HIERARCHY:
-   - Main section should be the name of the Proposed Method (with latex command \section{{Name_of_Proposed_Method}})
-   - Use subsections for major components under the entire proposed method (e.g., encoders, architectures, learning objectives), with latex commands \subsection{{...}} and \subsubsection{{...}}
+   - Main section should be the name of the Proposed Method (with latex command \\section{{Name_of_Proposed_Method}})
+   - Use subsections for major components under the entire proposed method (e.g., encoders, architectures, learning objectives), with latex commands \\subsection{{...}} and \\subsubsection{{...}}
    - Use subsubsections for detailed mechanisms within major components
    - Ensure logical flow from basic components to advanced mechanisms
 
 3. REQUIRED COMMENTS:
-   Add latex comments (start with %) under the \section or \subsection or \subsubsection commands to explain the following:
+   Add latex comments (start with %) under the \\section or \\subsection or \\subsubsection commands to explain the following:
 
    For the entire "Proposed Method" section:
    - Overview of the technical approach (what techniques are used to achieve what goal)
@@ -63,22 +66,22 @@ Guidelines for structure generation:
    For each subsection, give clear definitions on the input and output of the component, from where it get the input, and to where the output is used
 
 4. STRUCTURE FORMAT:
-   \section{{Proposed Method}}
+   \\section{{Proposed Method}}
    % [Overall method description and component relations]
    % [Input and output of the entire framework]
    % [workflow of the entire framework]
    
-   \subsection{{Component 1}}
+   \\subsection{{Component 1}}
    % [Technical purpose and relations]
    % [Input and output of component 1]
    % [workflow of component 1]
    
-   \subsection{{Component 2}}
+   \\subsection{{Component 2}}
    % [Technical purpose and relations]
    % [Input and output of component 2]
    % [workflow of component 2]
    
-   \subsubsection{{Component 2.1}}
+   \\subsubsection{{Component 2.1}}
    % [Technical purpose and relations]
 
    Note that subsections are first-level modules of the proposed method. subsubsections are either 1. second-level submodules that are relatively independent and important, or 2. aspects that are important to highlight to better introduce the module.
@@ -92,7 +95,7 @@ Output only the LaTeX structure with comments as specified above. Note again tha
         writing_template = self.get_random_template()
         
         prompt = f"""Revise or write the following subsection of the methodology section:
-\subsection{{{subsection}}}
+\\subsection{{{subsection}}}
 
 CURRENT TEXT (if any):
 {current_text}
@@ -188,7 +191,7 @@ CHECKLIST FOR REVISION:
 
 4. CONTENT FOCUS:
    - Reduce explanations of commonly known concepts
-   - Use \cite{{}} for well-established methods instead of detailed explanations. If you don't know real papers to cite, you may also simplly describe what kind of references you are referring to.
+   - Use \\cite{{}} for well-established methods instead of detailed explanations. If you don't know real papers to cite, you may also simplly describe what kind of references you are referring to.
    - Concentrate on novel contributions and key technical components
    - Ensure proper balance between overview and technical depth
 
@@ -220,6 +223,9 @@ Output the revised methodology section incorporating all these improvements whil
             'experiment_analysis_agent_iter_refine_1.json',
             'machine_learning_agent_iter_refine_1.json',
         ]
+        agent_files = [name for name in agent_files if (Path(agent_dir) / name).is_file()]
+        if not agent_files:
+            raise ValueError("The research run has no saved agent output for this paper section.")
         combined_code = self.read_model_code(model_dir)
 
         # Step 1: Iterative structure generation
@@ -228,10 +234,10 @@ Output the revised methodology section incorporating all these improvements whil
         
         if structure_checkpoint:
             structure = structure_checkpoint["final_structure"]
-            logging.info("Loaded structure from checkpoint")
+            logger.info("Loaded structure from checkpoint")
         else:
             for iteration in range(self.structure_iterations):
-                logging.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
+                logger.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
                 
                 structure = await self.generate_or_revise_structure(
                     combined_code, structure, iteration + 1)
@@ -259,7 +265,7 @@ Output the revised methodology section incorporating all these improvements whil
         
         if subsection_checkpoint:
             subsection_contents = subsection_checkpoint
-            logging.info("Loaded subsection contents from checkpoint")
+            logger.info("Loaded subsection contents from checkpoint")
         else:
             for subsection_id, subsection in enumerate(tqdm(subsections, desc="Detailizing subsections")):
                 methodology_part = ''
@@ -307,7 +313,7 @@ Output the revised methodology section incorporating all these improvements whil
         
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(final_methodology)
-        logging.info(f"Saved final methodology to {output_path}")
+        logger.info(f"Saved final methodology to {output_path}")
 
         return final_methodology
 
@@ -318,23 +324,15 @@ async def methodology_composing(research_field: str, instance_id: str):
     
     composer = MethodologyComposer(research_field=research_field, structure_iterations=1)
     
-    proj_dir = f'./paper_agent/{research_field}/{instance_id}/'
-    # target_paper = "Knowledge Graph Self-Supervised Rationalization for Recommendation"
-    # target_paper = 'Heterogeneous Graph Contrastive Learning for Recommendation'
-    cache_dirs = [d for d in os.listdir(proj_dir) if d.startswith('cache_')]
-    if not cache_dirs:
-        raise ValueError("No cache directory found")
-    agent_dir = os.path.join(proj_dir, cache_dirs[-1], 'agents')
-    
-    model_dir = os.path.join(proj_dir, 'workplace/project/model/')
-    benchmark_path = f'./benchmark/final/{research_field}/{instance_id}.json'
-    # sss
+    agent_dir, workplace = research_artifacts(research_field, instance_id)
+    benchmark_path = f"./benchmark/final/{research_field}/{instance_id}.json"
+    model_dir = workplace / "project" / "model"
     try:
         methodology = await composer.compose_section(
             agent_dir, model_dir, benchmark_path, instance_id)
-        logging.info("Methodology composition completed")
+        logger.info("Methodology composition completed")
     except Exception as e:
-        logging.error(f"Error during methodology composition: {str(e)}")
+        logger.error(f"Error during methodology composition: {str(e)}")
         raise
 
 if __name__ == "__main__":

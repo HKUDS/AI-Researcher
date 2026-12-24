@@ -68,9 +68,9 @@ def test_web_config_uses_existing_env_file(monkeypatch, tmp_path):
     web = runpy.run_path(str(ROOT / "web_ai_researcher.py"))
     settings = web["load_env_vars"]()
 
-    assert settings["CATEGORY"] == ("rec", ".env file")
+    assert settings["CATEGORY"] == ("gnn", "System")
     assert settings["INSTANCE_ID"] == ("test-instance", "System")
-    assert os.environ["CATEGORY"] == "rec"
+    assert os.environ["CATEGORY"] == "gnn"
     assert env_file.read_text(encoding="utf-8") == original
 
 

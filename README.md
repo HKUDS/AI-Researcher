@@ -182,23 +182,35 @@ CHEEP_MODEL=gpt-oss
 
 ### 🔥 Web GUI
 
-We add a webgui based on gradio. Just run the following command: 
+From the checkout in your Python environment, install the Web GUI extra and launch the app.
 
 ```bash
+pip install -e ".[webui]"
 python web_ai_researcher.py
 ```
 
-![image-20250606135137558](./assets/webgui/image-20250606135137558.png)
+Open `http://127.0.0.1:7039`. Set `WEB_HOST` and `WEB_PORT` in the shell to change the listener.
+For example, this launches on port 7040 and runs research without Docker.
 
-You can configure the environment variables in the following tab: 
+```bash
+EXECUTION_MODE=local WEB_PORT=7040 python web_ai_researcher.py
+```
 
-![image-20250606135325373](./assets/webgui/image-20250606135325373.png)
+Docker is the default execution mode. Local mode runs generated research code directly on your machine. Keep the GUI on loopback for personal use.
 
-Select the following example to run our AI-Researcher: 
+1. Open **Environment Variable Management** to set the model provider, models and credentials. Add a row for a new variable, edit a value or clear the name to remove a row. Click **Save Changes** to write the project’s `.env`, or **Refresh List** to reload it. The GUI masks saved credentials. Shell settings override the file. See [`.env.template`](./.env.template) for provider presets, search and budget options. Set `CATEGORY` and `INSTANCE_ID` to select a benchmark instance under `benchmark/final`.
+2. Choose **Detailed Idea Description** and enter a prompt with optional references, or choose **Reference-Based Ideation** and enter references. Clicking an example fills the inputs and selects its mode. Click **Run**.
+3. Watch the live **Conversation Record** and the token and cost totals below **Run**. Click **Extract research log files** to make the latest research log available in **Download**.
+4. After research for the selected instance is complete, choose **Paper Generation Agent** and click **Run**. Paper generation uses saved agent outputs and requires `OPENAI_API_KEY`, `pdflatex` and `bibtex` (for example from TeX Live). **Extract paper log files** opens the latest paper log and **Extract paper** makes the selected instance’s compiled PDF available in **Download**.
 
-<img src="./assets/webgui/image-20250606135507970.png" alt="image-20250606135507970" style="zoom:67%;" />
+<details>
+<summary>Earlier Web GUI screenshots</summary>
 
+![Research interface](./assets/webgui/image-20250606135137558.png)
+![Environment variable settings](./assets/webgui/image-20250606135325373.png)
+![Research examples](./assets/webgui/image-20250606135507970.png)
 
+</details>
 
 <span id='examples'/>
 

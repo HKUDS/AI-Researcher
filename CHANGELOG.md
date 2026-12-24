@@ -19,6 +19,10 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 ### Fixed
 
+- Repair Web GUI startup, mode dispatch, example selection, live conversation and usage updates, and log/PDF downloads with Gradio 5.
+- Save Web GUI settings without logging credential values or copying inherited shell settings into `.env`. Apply saved values on the next run and document installation and local execution.
+- Run research without the optional BrowserGym stack. Let paper generation read current research outputs, resume experiments from checkpoints, and report LaTeX compilation failures.
+
 - Use exact Docker container names, refresh published ports when reusing containers, and report actionable Docker startup and connection errors.
 - Handle local workplace paths in terminal and Markdown browser tools and fall back to `find` when `tree` is unavailable.
 
