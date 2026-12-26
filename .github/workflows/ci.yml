@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install ruff==0.15.5
-      - run: ruff check tests/ research_agent/llm_config.py research_agent/search_providers.py research_agent/inno/environment/local_sandbox.py research_agent/inno/environment/docker_env.py research_agent/token_budget.py
+      - run: ruff check tests/ research_agent/llm_config.py research_agent/search_providers.py research_agent/inno/environment/local_sandbox.py research_agent/inno/environment/docker_env.py research_agent/token_budget.py research_agent/cli.py research_agent/__main__.py paper_agent/cli.py benchmark_collection/cli.py research_agent/workflow_config.py
       - run: ruff check --select E9,F63,F7,F82 research_agent paper_agent web_ai_researcher.py main_ai_researcher.py global_state.py
 
   test:

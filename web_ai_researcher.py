@@ -58,7 +58,10 @@ TOOL_RESULTS = {
 }
 ENV_HEADERS = ["Variable Name", "Value", "Retrieval Guide"]
 MASKED = "[saved credential]"
-DEFAULT_ENV_TEMPLATE = (PROJECT_DIR / ".env.template").read_text(encoding="utf-8")
+try:
+    DEFAULT_ENV_TEMPLATE = (PROJECT_DIR / ".env.template").read_text(encoding="utf-8")
+except FileNotFoundError:
+    DEFAULT_ENV_TEMPLATE = "# Configure AI-Researcher using the Settings tab.\n"
 # Start with the documented examples commented out so users can choose a provider.
 DEFAULT_ENV_TEMPLATE = "".join(
     f"# {line}" if ENV_NAME.match(line) and "=" in line else line

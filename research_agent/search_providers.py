@@ -2,7 +2,7 @@
 
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import escape
 from typing import Any, TypedDict
@@ -258,8 +258,9 @@ class _Provider:
     key_env: str | None = None
     requires_key: bool = False
 
-    def api_key(self) -> str:
-        return os.getenv(self.key_env, "").strip() if self.key_env else ""
+    def api_key(self, env: Mapping[str, str] | None = None) -> str:
+        env = os.environ if env is None else env
+        return env.get(self.key_env, "").strip() if self.key_env else ""
 
 
 # The registry order defines the auto preset.
@@ -273,14 +274,15 @@ _PROVIDERS = {
 }
 
 
-def _configured_provider() -> str:
-    return os.getenv("SEARCH_PROVIDER", "auto").strip().lower() or "auto"
+def _configured_provider(env: Mapping[str, str] | None = None) -> str:
+    env = os.environ if env is None else env
+    return env.get("SEARCH_PROVIDER", "auto").strip().lower() or "auto"
 
 
-def resolve_search_providers(providers: ProviderSelection = None) -> list[str]:
+def resolve_search_providers(providers: ProviderSelection = None, *, env: Mapping[str, str] | None = None) -> list[str]:
     """Resolve a preset or an ordered list. Explicit routes may include unconfigured providers."""
     if providers is None:
-        providers = _configured_provider()
+        providers = _configured_provider(env)
     names = [
         name.strip().lower()
         for name in (providers.split(",") if isinstance(providers, str) else providers)
@@ -289,7 +291,7 @@ def resolve_search_providers(providers: ProviderSelection = None) -> list[str]:
         return [
             name
             for name, provider in _PROVIDERS.items()
-            if not provider.requires_key or provider.api_key()
+            if not provider.requires_key or provider.api_key(env)
         ]
     if names == ["academic"]:
         return ["semantic_scholar", "arxiv"]
@@ -395,11 +397,11 @@ class SearchConfigSummary(TypedDict):
     api_key_configured: dict[str, bool]
 
 
-def summarize_search_config() -> SearchConfigSummary:
+def summarize_search_config(env: Mapping[str, str] | None = None) -> SearchConfigSummary:
     """Report the configured route and credential availability without exposing credentials."""
-    configured = _configured_provider()
+    configured = _configured_provider(env)
     try:
-        chain = resolve_search_providers(configured)
+        chain = resolve_search_providers(configured, env=env)
         provider = ",".join(name.strip() for name in configured.split(","))
     except ValueError:
         provider = "invalid"
@@ -408,7 +410,7 @@ def summarize_search_config() -> SearchConfigSummary:
         "provider": provider,
         "resolved_chain": chain,
         "api_key_configured": {
-            name: bool(item.api_key())
+            name: bool(item.api_key(env))
             for name, item in _PROVIDERS.items()
             if item.key_env
         },

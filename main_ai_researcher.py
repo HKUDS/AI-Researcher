@@ -2,7 +2,6 @@ import argparse
 import asyncio
 import logging
 import os
-import re
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -21,14 +20,17 @@ from research_agent.token_budget import (
     budget_env_with_overrides,
     track_usage_run,
 )
+from research_agent.workflow_config import (
+    DEFAULT_CATEGORY,
+    DEFAULT_INSTANCE_ID,
+    DETAILED_IDEA_MODE,
+    PAPER_MODE,
+    REFERENCE_IDEA_MODE,
+    validate_selection,
+)
 
 PROJECT_DIR = Path(__file__).resolve().parent
 ENV_FILE = PROJECT_DIR / ".env"
-DEFAULT_CATEGORY = "vq"
-DEFAULT_INSTANCE_ID = "one_layer_vq"
-DETAILED_IDEA_MODE = "Detailed Idea Description"
-REFERENCE_IDEA_MODE = "Reference-Based Ideation"
-PAPER_MODE = "Paper Generation Agent"
 
 
 def normalize_mode(mode):
@@ -73,17 +75,10 @@ def get_args_paper(argv=None):
     return parser.parse_args(argv)
 
 
-def _validate_selection(*values):
-    if any(not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", value) for value in values):
-        raise ValueError(
-            "CATEGORY and INSTANCE_ID must be simple names without path separators."
-        )
-
-
 def get_paper_selection(env):
     category = env.get("CATEGORY") or DEFAULT_CATEGORY
     instance = env.get("INSTANCE_ID") or DEFAULT_INSTANCE_ID
-    _validate_selection(category, instance)
+    validate_selection(category, instance)
     return argparse.Namespace(research_field=category, instance_id=instance)
 
 
@@ -166,7 +161,7 @@ def _run_mode(input, reference, mode, log_path):
             args = get_args_research([])
             args.category = os.getenv("CATEGORY") or DEFAULT_CATEGORY
             instance_id = os.getenv("INSTANCE_ID") or DEFAULT_INSTANCE_ID
-            _validate_selection(args.category, instance_id)
+            validate_selection(args.category, instance_id)
             args.instance_path = str(
                 PROJECT_DIR
                 / "benchmark"

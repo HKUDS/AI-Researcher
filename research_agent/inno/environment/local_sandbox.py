@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -39,10 +39,11 @@ _SHELL_WORD = re.compile(r"""(?:\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|[^\s<>&;
 _ASSIGNMENT = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*|--?[A-Za-z0-9_-]+)=")
 
 
-def resolve_execution_mode(mode: Optional[str] = None) -> str:
+def resolve_execution_mode(mode: Optional[str] = None, *, env: Mapping[str, str] | None = None) -> str:
     """Normalize the explicit mode or read EXECUTION_MODE when it is omitted."""
     if mode is None:
-        mode = os.getenv("EXECUTION_MODE", "").strip() or "docker"
+        env = os.environ if env is None else env
+        mode = env.get("EXECUTION_MODE", "").strip() or "docker"
     normalized = mode.strip().lower()
     if normalized not in VALID_EXECUTION_MODES:
         raise ValueError("Execution mode must be one of: docker, local, auto.")
@@ -409,13 +410,16 @@ def create_execution_env(
     return DockerEnv(config)
 
 
-def summarize_sandbox_config(mode: Optional[str] = None, check_docker: bool = False) -> dict[str, str | bool]:
+def summarize_sandbox_config(
+    mode: Optional[str] = None, check_docker: bool = False, *, env: Mapping[str, str] | None = None,
+) -> dict[str, str | bool]:
     """Report backend selection, leaving auto unresolved unless a Docker check is requested."""
-    configured_mode = resolve_execution_mode(mode)
+    env = os.environ if env is None else env
+    configured_mode = resolve_execution_mode(mode, env=env)
     summary: dict[str, str | bool] = {
         "configured_mode": configured_mode,
         "effective_mode": configured_mode,
-        "local_python": os.getenv("LOCAL_PYTHON") or sys.executable,
+        "local_python": env.get("LOCAL_PYTHON") or sys.executable,
     }
     if check_docker:
         available, detail = is_docker_available()
