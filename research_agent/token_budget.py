@@ -588,7 +588,8 @@ def track_usage_run(tracker: TokenBudgetTracker) -> Iterator[TokenBudgetTracker]
         try:
             yield tracker
         finally:
-            print(tracker.format_status_bar())
+            if global_state.PRINT_USAGE_SUMMARY.get():
+                print(tracker.format_status_bar())
             if tracker.report_path and tracker.report_path.suffix.lower() != ".jsonl":
                 try:
                     tracker.write_report(tracker.report_path)

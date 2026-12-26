@@ -1,0 +1,619 @@
+"""Command-line interface for research, paper generation, and the WebUI."""
+
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import sys
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from importlib import metadata, util
+from pathlib import Path
+from urllib.parse import quote
+
+from research_agent.workflow_config import (
+    DEFAULT_CATEGORY,
+    DEFAULT_INSTANCE_ID,
+    DETAILED_IDEA_MODE,
+    PAPER_MODE,
+    REFERENCE_IDEA_MODE,
+    validate_selection,
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+EXTRAS = ("gradio", "playwright", "chromadb", "matplotlib", "litellm", "openai")
+TOOLS = ("git", "docker", "pdflatex", "bibtex", "uv")
+LATEX_TOOLS = ("pdflatex", "bibtex")
+TASK_LEVELS = ("task1", "task2")
+RUN_MODES = {
+    "plan": DETAILED_IDEA_MODE,
+    "idea": REFERENCE_IDEA_MODE,
+    "detailed": DETAILED_IDEA_MODE,
+    "reference": REFERENCE_IDEA_MODE,
+}
+WORKFLOW_SETTINGS = {
+    "category": "CATEGORY",
+    "instance_id": "INSTANCE_ID",
+    "model": "COMPLETION_MODEL",
+    "provider": "LLM_PROVIDER",
+    "task_level": "TASK_LEVEL",
+    "execution_mode": "EXECUTION_MODE",
+    "search_provider": "SEARCH_PROVIDER",
+    "workplace_name": "WORKPLACE_NAME",
+    "container_name": "CONTAINER_NAME",
+    "port": "PORT",
+    "cache_path": "CACHE_PATH",
+    "max_iter_times": "MAX_ITER_TIMES",
+    "max_tokens_budget": "MAX_TOKENS_BUDGET",
+    "max_cost_usd": "MAX_COST_USD",
+    "usage_report": "TOKEN_USAGE_REPORT_PATH",
+}
+CREDENTIAL_NAME = re.compile(
+    r"(?:^|_)(?:KEY|SECRET|PASSWORD|TOKEN|CREDENTIALS?)(?:_|$)", re.IGNORECASE
+)
+
+
+class CLIError(ValueError):
+    """An actionable input or configuration error safe for display."""
+
+
+def package_version() -> str:
+    try:
+        return metadata.version("ai-researcher")
+    except metadata.PackageNotFoundError:
+        try:
+            import tomllib
+
+            with (PROJECT_ROOT / "pyproject.toml").open("rb") as stream:
+                return tomllib.load(stream)["project"]["version"]
+        except (ImportError, OSError, ValueError, KeyError):
+            return "0.2.5"
+
+
+def command_parser(prog: str, description: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {package_version()}"
+    )
+    return parser
+
+
+def dispatch(parser: argparse.ArgumentParser, argv: Sequence[str] | None) -> int:
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as error:
+        return int(error.code)
+    try:
+        return args.handler(args)
+    except CLIError as error:
+        print(f"{parser.prog}: {error}", file=sys.stderr)
+        return 2
+
+
+def _read_environment() -> tuple[dict[str, str], re.Pattern | None]:
+    """Read repository defaults with shell precedence and no process changes."""
+    env_file = PROJECT_ROOT / ".env"
+    if not env_file.is_file():
+        return dict(os.environ), _credential_pattern(os.environ)
+
+    try:
+        from dotenv.main import DotEnv
+
+        defaults = {
+            name: value
+            for name, value in DotEnv(env_file, override=False, encoding="utf-8")
+            .dict()
+            .items()
+            if value is not None
+        }
+    except (ImportError, OSError, UnicodeError):
+        raise CLIError(
+            "Could not load the project .env file. Check its encoding, permissions and python-dotenv."
+        ) from None
+    return {**defaults, **os.environ}, _credential_pattern(defaults, os.environ)
+
+
+@contextmanager
+def temporary_environment(overrides: Mapping[str, str]) -> Iterator[None]:
+    original = os.environ.copy()
+    try:
+        os.environ.update(overrides)
+        yield
+    finally:
+        for name in os.environ.keys() - original.keys():
+            del os.environ[name]
+        os.environ.update(original)
+
+
+def _credential_pattern(*layers: Mapping[str, str]) -> re.Pattern | None:
+    secrets = {
+        variant
+        for layer in layers
+        for name, value in layer.items()
+        if value
+        and CREDENTIAL_NAME.search(name)
+        and name not in {"TOKEN_USAGE_LOG", "TOKEN_USAGE_REPORT_PATH"}
+        for variant in (value, quote(value, safe=""))
+    }
+    if not secrets:
+        return None
+    return re.compile(
+        "|".join(re.escape(value) for value in sorted(secrets, key=len, reverse=True))
+    )
+
+
+def _redact(value, pattern: re.Pattern | None):
+    if pattern is None:
+        return value
+    if isinstance(value, str):
+        return pattern.sub("[redacted]", value)
+    if isinstance(value, list):
+        return [_redact(item, pattern) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact(item, pattern) for key, item in value.items()}
+    return value
+
+
+def print_report(report: dict, *, as_json: bool, title: str) -> None:
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return
+    print(title)
+    for name, value in report.items():
+        if isinstance(value, dict):
+            print(f"  {name}:")
+            for field, item in value.items():
+                print(f"    {field}: {_display(item)}")
+        else:
+            print(f"  {name}: {_display(value)}")
+
+
+def _display(value) -> str:
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def _installed(package: str) -> bool:
+    try:
+        return util.find_spec(package) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _tools(names: Sequence[str]) -> dict[str, bool]:
+    return {name: shutil.which(name) is not None for name in names}
+
+
+def _llm_check(env: Mapping[str, str], *, check_key: bool = True) -> dict:
+    from research_agent.llm_config import is_local_provider, summarize_provider_config
+
+    try:
+        summary = summarize_provider_config(env)
+        missing_key = (
+            check_key
+            and not summary["api_key_configured"]
+            and not is_local_provider(summary["provider"], summary["api_base"])
+        )
+    except ValueError:
+        return {
+            "status": "error",
+            "message": "Check LLM_PROVIDER and the configured LLM API base URL.",
+        }
+    if missing_key:
+        return {
+            "status": "error",
+            **summary,
+            "message": "Configure LLM_API_KEY or the selected provider's API key.",
+        }
+    return {"status": "ok", **summary}
+
+
+def _search_config(env: Mapping[str, str]) -> dict:
+    try:
+        from research_agent.search_providers import summarize_search_config
+    except ImportError:
+        return {
+            "status": "error",
+            "message": "Install the core AI-Researcher dependencies to check search.",
+        }
+
+    summary = summarize_search_config(env)
+    provider = summary["provider"]
+    result = {
+        "status": "ok",
+        "configured_provider": provider,
+        "resolved_chain": summary["resolved_chain"],
+        "api_key_configured": summary["api_key_configured"],
+    }
+    if provider == "invalid":
+        result.update(
+            status="error",
+            message="Set SEARCH_PROVIDER to a supported provider or chain.",
+        )
+    return result
+
+
+def _sandbox_check(env: Mapping[str, str], *, check_docker: bool) -> dict:
+    from research_agent.inno.environment.local_sandbox import summarize_sandbox_config
+
+    try:
+        summary = summarize_sandbox_config(check_docker=check_docker, env=env)
+    except ValueError as error:
+        return {"status": "error", "message": f"Check EXECUTION_MODE. {error}"}
+    result = {"status": "ok", "docker_available": None, **summary}
+    if (
+        summary["configured_mode"] == "docker"
+        and summary.get("docker_available") is False
+    ):
+        result.update(
+            status="error", message="Start Docker or set EXECUTION_MODE=local."
+        )
+    return result
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    python_ok = sys.version_info >= (3, 11)
+    runtime = {
+        "status": "ok" if python_ok else "error",
+        "python_version": platform.python_version(),
+        "python_supported": python_ok,
+        "package_version": package_version(),
+        "project_root": str(PROJECT_ROOT),
+        "env_file_present": (PROJECT_ROOT / ".env").is_file(),
+    }
+    if not python_ok:
+        runtime["message"] = "Upgrade to Python 3.11 or later."
+    try:
+        env, credentials = _read_environment()
+    except CLIError as error:
+        env = dict(os.environ)
+        credentials = _credential_pattern(env)
+        runtime.update(status="error", message=str(error))
+
+    try:
+        from research_agent.token_budget import summarize_budget_config
+
+        budget = {"status": "ok", **summarize_budget_config(env)}
+    except ImportError:
+        budget = {
+            "status": "error",
+            "message": "Could not load the budget configuration. Check the Python version.",
+        }
+    except ValueError as error:
+        budget = {"status": "error", "message": str(error)}
+
+    report = {
+        "runtime": runtime,
+        "llm": _llm_check(env),
+        "search": _search_config(env),
+        "sandbox": _sandbox_check(env, check_docker=args.check_docker),
+        "budget": budget,
+        "extras": {package: _installed(package) for package in EXTRAS},
+        "tools": _tools(TOOLS),
+    }
+    print_report(
+        _redact(report, credentials), as_json=args.json, title="AI-Researcher doctor"
+    )
+    return int(
+        args.strict
+        and any(section.get("status") == "error" for section in report.values())
+    )
+
+
+def _port(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be an integer between 1 and 65535")
+    return port
+
+
+def _mode(value: str) -> str:
+    aliases = {DETAILED_IDEA_MODE.lower(): "plan", REFERENCE_IDEA_MODE.lower(): "idea"}
+    normalized = value.strip().lower()
+    return aliases.get(normalized, normalized)
+
+
+def _add_dry_run_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Validate and print the resolved plan."
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="Print the dry-run plan as JSON."
+    )
+
+
+def _add_workflow_arguments(
+    parser: argparse.ArgumentParser, *, paper: bool = False
+) -> None:
+    category_flags = ("--category", "--research-field") if paper else ("--category",)
+    parser.add_argument(
+        *category_flags, help="Research category (CATEGORY, default: vq)."
+    )
+    parser.add_argument(
+        "--instance-id", help="Research instance (INSTANCE_ID, default: one_layer_vq)."
+    )
+    parser.add_argument("--model", help="Set COMPLETION_MODEL for this run.")
+    parser.add_argument("--provider", help="Set LLM_PROVIDER for this run.")
+    parser.add_argument("--max-tokens-budget", help="Run token limit (0 disables it).")
+    parser.add_argument("--max-cost-usd", help="Run cost limit in USD (0 disables it).")
+    parser.add_argument("--usage-report", help="Write a JSON or JSONL usage report.")
+    parser.add_argument("--log-path", help="Write the workflow log to this file.")
+    _add_dry_run_options(parser)
+
+
+def add_paper_arguments(parser: argparse.ArgumentParser) -> None:
+    _add_workflow_arguments(parser, paper=True)
+    parser.set_defaults(handler=run_paper)
+
+
+def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
+    from research_agent.inno.environment.local_sandbox import VALID_EXECUTION_MODES
+
+    _add_workflow_arguments(parser)
+    parser.add_argument(
+        "--mode",
+        choices=RUN_MODES,
+        default="plan",
+        type=_mode,
+        help="Use plan or detailed to implement an idea, or idea or reference to develop one from papers (default: plan).",
+    )
+    for name in ("idea", "references"):
+        inputs = parser.add_mutually_exclusive_group()
+        inputs.add_argument(
+            f"--{name}",
+            help=f"Provide {name} as text. Defaults to the selected benchmark.",
+        )
+        inputs.add_argument(
+            f"--{name}-file", type=Path, help="Read UTF-8 text from a file."
+        )
+    parser.add_argument("--task-level", choices=TASK_LEVELS)
+    parser.add_argument("--execution-mode", choices=VALID_EXECUTION_MODES)
+    parser.add_argument("--search-provider")
+    parser.add_argument("--workplace-name")
+    parser.add_argument("--container-name")
+    parser.add_argument("--port", type=_port)
+    parser.add_argument("--cache-path")
+    parser.add_argument("--max-iter-times", type=int)
+    parser.set_defaults(handler=_run)
+
+
+def _workflow_plan(
+    args: argparse.Namespace,
+) -> tuple[dict[str, str], re.Pattern | None, dict]:
+    from research_agent.token_budget import summarize_budget_config
+
+    env, credentials = _read_environment()
+    env.update(
+        {
+            setting: str(value)
+            for option, setting in WORKFLOW_SETTINGS.items()
+            if (value := getattr(args, option, None)) is not None
+        }
+    )
+    category = env.get("CATEGORY") or DEFAULT_CATEGORY
+    instance_id = env.get("INSTANCE_ID") or DEFAULT_INSTANCE_ID
+    try:
+        validate_selection(category, instance_id)
+        budget = summarize_budget_config(env)
+    except ValueError as error:
+        raise CLIError(str(error)) from None
+
+    llm = _llm_check(env, check_key=False)
+    if llm["status"] == "error":
+        raise CLIError(llm["message"])
+    log_path = (
+        str(Path(args.log_path).expanduser().absolute()) if args.log_path else None
+    )
+    return (
+        env,
+        credentials,
+        {
+            "category": category,
+            "instance_id": instance_id,
+            "model": llm["completion_model"],
+            "provider": llm["provider"],
+            "budget": budget,
+            "log_path": log_path,
+        },
+    )
+
+
+def _read_input(value: str | None, path: Path | None, label: str) -> str | None:
+    if path is not None:
+        try:
+            value = path.expanduser().read_text(encoding="utf-8")
+        except (OSError, UnicodeError, ValueError):
+            raise CLIError(f"Could not read --{label}-file as UTF-8.") from None
+    if value is not None and not value.strip():
+        raise CLIError(f"--{label} or --{label}-file must contain non-empty text.")
+    return value
+
+
+def _run(args: argparse.Namespace) -> int:
+    from research_agent.inno.environment.local_sandbox import resolve_execution_mode
+
+    env, credentials, plan = _workflow_plan(args)
+    idea = _read_input(args.idea, args.idea_file, "idea")
+    references = _read_input(args.references, args.references_file, "references")
+    mode = RUN_MODES[args.mode]
+    task_level = env.get("TASK_LEVEL") or "task1"
+    if task_level not in TASK_LEVELS:
+        raise CLIError("TASK_LEVEL must be task1 or task2.")
+    try:
+        execution_mode = resolve_execution_mode(env=env)
+        port = _port(env.get("PORT") or "12345")
+        max_iter = int(env.get("MAX_ITER_TIMES") or "0")
+    except argparse.ArgumentTypeError as error:
+        raise CLIError(f"PORT is invalid. The {error}.") from None
+    except ValueError:
+        raise CLIError(
+            "Use docker, local or auto for EXECUTION_MODE and an integer for MAX_ITER_TIMES."
+        ) from None
+    if max_iter < 0:
+        raise CLIError("MAX_ITER_TIMES must be non-negative.")
+
+    path = (
+        PROJECT_ROOT
+        / "benchmark"
+        / "final"
+        / plan["category"]
+        / f"{plan['instance_id']}.json"
+    )
+    try:
+        instance = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise CLIError(
+            "Could not load the selected benchmark JSON. Choose an instance from benchmark list."
+        ) from None
+    if not isinstance(instance, dict) or task_level not in instance:
+        raise CLIError(
+            "The selected benchmark instance does not contain the requested task level."
+        )
+    if references is None and not instance.get("source_papers"):
+        raise CLIError(
+            "Supply --references or --references-file. The benchmark instance has no source papers."
+        )
+
+    search = (
+        _search_config(env)
+        if args.dry_run or args.search_provider is not None
+        else None
+    )
+    if search and search.get("configured_provider") == "invalid":
+        raise CLIError(search["message"])
+    plan.update(
+        mode=mode,
+        task_level=task_level,
+        benchmark_path=str(path),
+        idea_source="unused"
+        if mode == REFERENCE_IDEA_MODE
+        else _input_source(idea, args.idea_file),
+        references_source=_input_source(references, args.references_file),
+        execution_mode=execution_mode,
+        search_provider=(search or {}).get("configured_provider"),
+        workplace_name=env.get("WORKPLACE_NAME") or "workplace",
+        container_name=env.get("CONTAINER_NAME") or "paper_eval",
+        port=port,
+        cache_path=env.get("CACHE_PATH") or "cache",
+        max_iter_times=max_iter,
+    )
+    if args.dry_run:
+        print_report(
+            _redact(plan, credentials),
+            as_json=args.json,
+            title="Research execution plan",
+        )
+        return 0
+    return _launch_workflow(idea, references, mode, plan["log_path"], env, credentials)
+
+
+def _input_source(value: str | None, path: Path | None) -> str:
+    if value is None:
+        return "benchmark"
+    return "file" if path is not None else "text"
+
+
+def _launch_workflow(
+    idea: str | None,
+    references: str | None,
+    mode: str,
+    log_path: str | None,
+    env: Mapping[str, str],
+    credentials: re.Pattern | None,
+) -> int:
+    import global_state
+    from research_agent.token_budget import format_usage_status
+
+    status = 0
+    with temporary_environment(env):
+        print_usage = global_state.PRINT_USAGE_SUMMARY.set(False)
+        global_state.LAST_USAGE_SUMMARY = None
+        try:
+            from main_ai_researcher import main_ai_researcher
+
+            main_ai_researcher(idea, references, mode, log_path=log_path)
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            print(_redact(str(error), credentials), file=sys.stderr)
+            status = 1
+        finally:
+            global_state.PRINT_USAGE_SUMMARY.reset(print_usage)
+            if global_state.LAST_USAGE_SUMMARY is not None:
+                print(format_usage_status(global_state.LAST_USAGE_SUMMARY))
+    return status
+
+
+def run_paper(args: argparse.Namespace) -> int:
+    env, credentials, plan = _workflow_plan(args)
+    if args.dry_run:
+        plan.update(mode=PAPER_MODE, tools=_tools(LATEX_TOOLS))
+        print_report(
+            _redact(plan, credentials), as_json=args.json, title="Paper generation plan"
+        )
+        return 0
+    return _launch_workflow("", "", PAPER_MODE, plan["log_path"], env, credentials)
+
+
+def _ui(args: argparse.Namespace) -> int:
+    env, credentials = _read_environment()
+    host = args.host or env.get("WEB_HOST") or "127.0.0.1"
+    try:
+        port = (
+            args.port if args.port is not None else _port(env.get("WEB_PORT") or "7039")
+        )
+    except argparse.ArgumentTypeError as error:
+        raise CLIError(f"WEB_PORT is invalid. The {error}.") from None
+    installed = _installed("gradio")
+    if args.dry_run:
+        plan = {"host": host, "port": port, "gradio_installed": installed}
+        print_report(
+            _redact(plan, credentials), as_json=args.json, title="WebUI launch plan"
+        )
+        return 0
+    if not installed:
+        print(
+            'Install WebUI dependencies with: pip install "ai-researcher[webui]"',
+            file=sys.stderr,
+        )
+        return 1
+    with temporary_environment({"WEB_HOST": host, "WEB_PORT": str(port)}):
+        import web_ai_researcher
+
+        web_ai_researcher.main()
+    return 0
+
+
+def cli(argv: Sequence[str] | None = None) -> int:
+    parser = command_parser(
+        "ai-researcher", "Run and diagnose AI-Researcher workflows."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    doctor = commands.add_parser(
+        "doctor", help="Inspect the environment and toolchain."
+    )
+    doctor.add_argument(
+        "--json", action="store_true", help="Print diagnostics as JSON."
+    )
+    doctor.add_argument(
+        "--check-docker", action="store_true", help="Probe the Docker daemon."
+    )
+    doctor.add_argument(
+        "--strict", action="store_true", help="Exit with status 1 if a check fails."
+    )
+    doctor.set_defaults(handler=_doctor)
+
+    _add_run_arguments(commands.add_parser("run", help="Run the research workflow."))
+    add_paper_arguments(
+        commands.add_parser("paper", help="Generate a paper from research output.")
+    )
+
+    ui = commands.add_parser("ui", help="Launch the WebUI.")
+    ui.add_argument("--host", help="Bind host (WEB_HOST, default: 127.0.0.1).")
+    ui.add_argument("--port", type=_port, help="Bind port (WEB_PORT, default: 7039).")
+    _add_dry_run_options(ui)
+    ui.set_defaults(handler=_ui)
+    return dispatch(parser, argv)

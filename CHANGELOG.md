@@ -6,6 +6,7 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 ### Added
 
+- Add the unified `ai-researcher` CLI with secret-safe diagnostics, research and paper dry runs, and a WebUI launcher. List or inspect bundled instances and launch the collection scripts with `benchmark`.
 - Track chat tokens and estimated USD costs in real time for research and paper generation, with optional JSON or JSONL reports and per-run token and cost limits that stop further requests when reached. [#49](https://github.com/HKUDS/AI-Researcher/issues/49)
 
 - Added research-agent configuration for OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Ollama, vLLM, and custom OpenAI-compatible endpoints. [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
@@ -19,6 +20,7 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 ### Fixed
 
+- Make the installed `ai-researcher`, `paper-agent`, and `benchmark` console entry points callable.
 - Repair Web GUI startup, mode dispatch, example selection, live conversation and usage updates, and log/PDF downloads with Gradio 5.
 - Save Web GUI settings without logging credential values or copying inherited shell settings into `.env`. Apply saved values on the next run and document installation and local execution.
 - Run research without the optional BrowserGym stack. Let paper generation read current research outputs, resume experiments from checkpoints, and report LaTeX compilation failures.

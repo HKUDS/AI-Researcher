@@ -58,9 +58,10 @@ class ProviderSummary(TypedDict):
     api_key_configured: bool
 
 
-def resolve_cheep_model() -> str:
+def resolve_cheep_model(env: Mapping[str, str] | None = None) -> str:
     """Use the configured completion model when no auxiliary model is set."""
-    return os.getenv("CHEEP_MODEL") or os.getenv("COMPLETION_MODEL") or DEFAULT_CHEEP_MODEL
+    env = os.environ if env is None else env
+    return env.get("CHEEP_MODEL") or env.get("COMPLETION_MODEL") or DEFAULT_CHEEP_MODEL
 
 
 def _model_prefix(model: str) -> str | None:
@@ -75,6 +76,12 @@ def _is_loopback(host: str | None) -> bool:
         return host is not None and ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def is_local_provider(provider: str, api_base: str | None) -> bool:
+    return provider in {"ollama", "vllm"} or (
+        provider == "openai_compatible" and api_base is not None and _is_loopback(urlsplit(api_base).hostname)
+    )
 
 
 def infer_provider(model: str, api_base: str | None = None, provider: str | None = None) -> str:
@@ -122,11 +129,13 @@ def resolve_model_name(model: str, provider: str | None = None, api_base: str | 
 
 
 def resolve_provider_config(
-    model: str, *, api_base: str | None = None, api_key: str | None = None, provider: str | None = None
+    model: str, *, api_base: str | None = None, api_key: str | None = None, provider: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> ProviderConfig:
     """Resolve endpoint and credentials for a completion model."""
-    api_base = api_base or next((value for name in _BASE_URL_ENV if (value := os.getenv(name))), None)
-    configured = (provider or os.getenv("LLM_PROVIDER") or "").strip().lower() or None
+    env = os.environ if env is None else env
+    api_base = api_base or next((value for name in _BASE_URL_ENV if (value := env.get(name))), None)
+    configured = (provider or env.get("LLM_PROVIDER") or "").strip().lower() or None
     prefix = _model_prefix(model)
     # An explicit model route can coexist with a different default provider.
     if prefix and prefix != "openai":
@@ -136,12 +145,9 @@ def resolve_provider_config(
 
     provider = infer_provider(model, api_base, configured)
     preset = _PRESETS[provider]
-    api_base = api_base or (os.getenv(preset.base_env) if preset.base_env else None) or preset.default_base
-    api_key = api_key or os.getenv("LLM_API_KEY") or (os.getenv(preset.key_env) if preset.key_env else None)
-    if not api_key and (
-        provider in {"ollama", "vllm"}
-        or (provider == "openai_compatible" and api_base and _is_loopback(urlsplit(api_base).hostname))
-    ):
+    api_base = api_base or (env.get(preset.base_env) if preset.base_env else None) or preset.default_base
+    api_key = api_key or env.get("LLM_API_KEY") or (env.get(preset.key_env) if preset.key_env else None)
+    if not api_key and is_local_provider(provider, api_base):
         api_key = _LOCAL_API_KEY
     return ProviderConfig(provider, api_base, api_key or None)
 
@@ -197,14 +203,15 @@ def resolve_openai_client_kwargs(
     return {key: value for key, value in {"api_key": config.api_key, "base_url": base_url}.items() if value}
 
 
-def summarize_provider_config() -> ProviderSummary:
+def summarize_provider_config(env: Mapping[str, str] | None = None) -> ProviderSummary:
     """Report model and endpoint settings without returning credentials."""
-    completion_model = os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
-    config = resolve_provider_config(completion_model)
+    env = os.environ if env is None else env
+    completion_model = env.get("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
+    config = resolve_provider_config(completion_model, env=env)
     secrets = {
         value
         for name in ("LLM_API_KEY", *(preset.key_env for preset in _PRESETS.values() if preset.key_env))
-        if (value := os.getenv(name))
+        if (value := env.get(name))
     }
 
     def redact(value: str) -> str:
@@ -215,13 +222,15 @@ def summarize_provider_config() -> ProviderSummary:
     base_url = None
     if config.api_base:
         url = urlsplit(config.api_base)
+        if url.scheme not in {"http", "https"} or not url.hostname:
+            raise ValueError("The LLM API base must be an HTTP or HTTPS URL with a hostname.")
         base_url = redact(urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], url.path, "", "")))
 
     return {
         "provider": config.provider,
         "completion_model": redact(completion_model),
-        "cheep_model": redact(resolve_cheep_model()),
-        "embedding_model": redact(os.getenv("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL),
+        "cheep_model": redact(resolve_cheep_model(env)),
+        "embedding_model": redact(env.get("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL),
         "api_base": base_url,
-        "api_key_configured": bool(config.api_key and config.api_key != _LOCAL_API_KEY),
+        "api_key_configured": bool(config.api_key and config.api_key.strip() and config.api_key != _LOCAL_API_KEY),
     }
