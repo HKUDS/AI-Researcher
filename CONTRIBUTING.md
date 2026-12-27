@@ -26,12 +26,15 @@ Thank you for your interest in contributing to AI-Researcher! We welcome contrib
 
 ## Local Checks
 
-From the repository root, install `ruff`, `pytest`, and `python-dotenv` in a Python 3.11 environment, then run the CI checks.
+From the repository root, install the CI dependencies in a Python 3.11 environment and run the checks.
 
 ```bash
-ruff check tests/
+python -m pip install ruff==0.15.5 pytest==9.1.1 python-dotenv==1.2.2
+python -m pip install requests beautifulsoup4 markdownify pandas 'pathvalidate>=3.2.1' puremagic
+ruff check tests/ research_agent/llm_config.py research_agent/search_providers.py research_agent/inno/environment/local_sandbox.py research_agent/inno/environment/docker_env.py research_agent/token_budget.py research_agent/cli.py research_agent/__main__.py paper_agent/cli.py benchmark_collection/cli.py research_agent/workflow_config.py
 ruff check --select E9,F63,F7,F82 research_agent paper_agent web_ai_researcher.py main_ai_researcher.py global_state.py
 pytest -v
+pytest -v tests/test_repo_hygiene.py
 ```
 
 ## Community

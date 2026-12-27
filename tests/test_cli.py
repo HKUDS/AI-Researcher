@@ -94,9 +94,9 @@ def test_declared_console_scripts():
     ],
 )
 def test_versions(entry, name, capsys, monkeypatch):
-    monkeypatch.setattr(research_cli.metadata, "version", Mock(return_value="0.2.5"))
+    monkeypatch.setattr(research_cli.metadata, "version", Mock(return_value="0.3.0"))
     assert entry(["--version"]) == 0
-    assert capsys.readouterr().out == f"{name} 0.2.5\n"
+    assert capsys.readouterr().out == f"{name} 0.3.0\n"
 
 
 def test_help_and_module_entry_point_without_site_packages(capsys):
@@ -110,7 +110,7 @@ def test_help_and_module_entry_point_without_site_packages(capsys):
         text=True,
         check=True,
     )
-    assert result.stdout == "ai-researcher 0.2.5\n"
+    assert result.stdout == "ai-researcher 0.3.0\n"
     assert result.stderr == ""
 
 
@@ -120,7 +120,7 @@ def test_version_fallbacks(monkeypatch, tmp_path):
         "version",
         Mock(side_effect=research_cli.metadata.PackageNotFoundError),
     )
-    assert research_cli.package_version() == "0.2.5"
+    assert research_cli.package_version() == "0.3.0"
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nversion = "1.2.3"\n', encoding="utf-8"
     )
