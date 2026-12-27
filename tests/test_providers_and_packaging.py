@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 import runpy
 import tomllib
 from configparser import ConfigParser
@@ -13,6 +14,7 @@ from test_agent_resilience import agent_runtime as agent_runtime
 from test_agent_resilience import offline_inno as offline_inno
 from test_agent_resilience import stub
 
+from research_agent import cli as research_cli
 from research_agent.llm_config import (
     build_completion_kwargs,
     infer_provider,
@@ -291,13 +293,34 @@ def test_web_settings_show_provider_and_model_fields(monkeypatch):
         assert key in web["DEFAULT_ENV_TEMPLATE"]
 
 
+def test_release_version_is_consistent(monkeypatch):
+    config = ConfigParser()
+    config.read(ROOT / "setup.cfg", encoding="utf-8")
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    release = re.search(r"^## \[(\d+\.\d+\.\d+)\]", changelog, re.MULTILINE)
+    assert release is not None
+
+    monkeypatch.setattr(
+        research_cli.metadata,
+        "version",
+        Mock(side_effect=research_cli.metadata.PackageNotFoundError),
+    )
+    assert (
+        project["version"]
+        == config["metadata"]["version"]
+        == research_cli.package_version()
+        == release.group(1)
+        == "0.3.0"
+    )
+
+
 def test_package_metadata_keeps_core_dependencies_separate():
     config = ConfigParser()
     config.read(ROOT / "setup.cfg", encoding="utf-8")
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     metadata = config["metadata"]
     assert project["name"] == metadata["name"] == "ai-researcher"
-    assert project["version"] == metadata["version"] == "0.2.5"
     assert project["requires-python"] == config["options"]["python_requires"] == ">=3.11"
     assert metadata["license"] == "MIT"
     assert "LICENSE" in project["license-files"]

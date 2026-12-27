@@ -69,7 +69,7 @@ def package_version() -> str:
             with (PROJECT_ROOT / "pyproject.toml").open("rb") as stream:
                 return tomllib.load(stream)["project"]["version"]
         except (ImportError, OSError, ValueError, KeyError):
-            return "0.2.5"
+            return "0.3.0"
 
 
 def command_parser(prog: str, description: str) -> argparse.ArgumentParser:

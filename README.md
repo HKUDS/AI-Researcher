@@ -68,6 +68,7 @@ Welcome to **AI-Researcher**🤗 AI-Researcher introduces a revolutionary breakt
 
 ## 📰 News
 
+- **2026-12-27** 🚀 **[v0.3.0](https://github.com/HKUDS/AI-Researcher/releases/tag/v0.3.0)** — Added PEP 621 packaging with optional extras and multi-provider LLM routing ([#107](https://github.com/HKUDS/AI-Researcher/pull/107) · [#67](https://github.com/HKUDS/AI-Researcher/issues/67)), keyless multi-provider web and academic search ([#109](https://github.com/HKUDS/AI-Researcher/pull/109) · [#24](https://github.com/HKUDS/AI-Researcher/issues/24)), native `LocalSandbox` execution without Docker and a hardened Docker lifecycle ([#113](https://github.com/HKUDS/AI-Researcher/pull/113) · [#12](https://github.com/HKUDS/AI-Researcher/issues/12)), and real-time token and cost tracking with budget circuit breakers ([#114](https://github.com/HKUDS/AI-Researcher/pull/114) · [#49](https://github.com/HKUDS/AI-Researcher/issues/49)). The release also overhauled the Gradio 5 Web GUI ([#115](https://github.com/HKUDS/AI-Researcher/pull/115)) and introduced the unified `ai-researcher` CLI with `doctor`, `run`, `paper`, and `ui` ([#118](https://github.com/HKUDS/AI-Researcher/pull/118)).
 - **2026-12-19** 🚀 **[v0.2.5](https://github.com/HKUDS/AI-Researcher/releases/tag/v0.2.5)** — Added GitHub Actions CI (`ruff`, `pytest`, 60 offline tests) and MIT `LICENSE`, merged community fixes ([#95](https://github.com/HKUDS/AI-Researcher/pull/95) · [#86](https://github.com/HKUDS/AI-Researcher/pull/86)), and resolved core runtime bugs including empty-response handling, command timeouts, WebUI hangs, TCP server CLI flags, and GitHub search quality-gate filtering ([#104](https://github.com/HKUDS/AI-Researcher/pull/104) · [#105](https://github.com/HKUDS/AI-Researcher/pull/105) · [#106](https://github.com/HKUDS/AI-Researcher/pull/106)).
 
 <details>
@@ -180,9 +181,23 @@ COMPLETION_MODEL=gpt-oss
 CHEEP_MODEL=gpt-oss
 ```
 
+### CLI, Local Execution, Search & Budget Guardrails
+
+Run `ai-researcher doctor` to check provider configuration, the search chain, execution mode, budgets, and local tools without printing secrets. Use `--json` for machine-readable output, `--check-docker` to probe the Docker daemon, and `--strict` to exit with status 1 when a check reports an error.
+
+This example previews a research run without Docker and sets per-run token and USD cost caps. Remove `--dry-run` to start research. [#12](https://github.com/HKUDS/AI-Researcher/issues/12) · [#49](https://github.com/HKUDS/AI-Researcher/issues/49)
+
+```bash
+ai-researcher run --execution-mode local --max-tokens-budget 100000 --max-cost-usd 5 --dry-run
+```
+
+Run `ai-researcher paper` to generate a paper from saved research outputs or `ai-researcher ui` to open the Web GUI. Use `benchmark list` to find bundled instances and `benchmark show vq one_layer_vq` to inspect one.
+
+The default `SEARCH_PROVIDER=auto` falls back to DuckDuckGo, Semantic Scholar, and arXiv without keys. Set `TAVILY_API_KEY` or `SERPER_API_KEY` to add those providers. Set `MAX_TOKENS_BUDGET` and `MAX_COST_USD` for default run caps, and `TOKEN_USAGE_REPORT_PATH` for a JSON or JSONL usage report.
+
 ### 🔥 Web GUI
 
-From the checkout in your Python environment, install the Web GUI extra and launch the app.
+From the checkout in your Python environment, install the Web GUI extra and launch the app with `ai-researcher ui` or `python web_ai_researcher.py`.
 
 ```bash
 pip install -e ".[webui]"
