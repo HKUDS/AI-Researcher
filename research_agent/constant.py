@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 import global_state
+from research_agent.harness import resolve_harness_name
 from research_agent.inno.environment.local_sandbox import resolve_execution_mode
 from research_agent.inno.tcp_server import DEFAULT_TIMEOUT, command_timeout
 from research_agent.llm_config import (
@@ -36,6 +37,7 @@ def str_to_bool(value):
 DOCKER_WORKPLACE_NAME = os.getenv('DOCKER_WORKPLACE_NAME', 'workplace_meta')
 GITHUB_AI_TOKEN = os.getenv('GITHUB_AI_TOKEN', None)
 SEARCH_PROVIDER = os.getenv("SEARCH_PROVIDER", "auto")
+AGENT_HARNESS = resolve_harness_name()
 AI_USER = os.getenv('AI_USER', "ai-sin")
 LOCAL_ROOT = os.getenv('LOCAL_ROOT', os.getcwd())
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 import global_state
+from research_agent.harness import DEFAULT_HARNESS, resolve_harness_name
 from research_agent.inno.environment.local_sandbox import (
     VALID_EXECUTION_MODES,
     resolve_execution_mode,
@@ -26,6 +27,7 @@ from research_agent.workflow_config import (
     DETAILED_IDEA_MODE,
     PAPER_MODE,
     REFERENCE_IDEA_MODE,
+    resolve_research_harness,
     validate_selection,
 )
 
@@ -53,6 +55,7 @@ def get_args_research(argv=None):
     parser.add_argument("--port", type=int, default=12345)
     parser.add_argument("--max_iter_times", type=int, default=0)
     parser.add_argument("--category", type=str, default=DEFAULT_CATEGORY)
+    parser.add_argument("--harness", default=DEFAULT_HARNESS, type=resolve_harness_name)
     add_budget_arguments(parser)
     args = parser.parse_args(argv)
     budget = BudgetConfig.from_env(budget_env_with_overrides(args))
@@ -159,6 +162,8 @@ def _run_mode(input, reference, mode, log_path):
     match mode:
         case mode if mode in (DETAILED_IDEA_MODE, REFERENCE_IDEA_MODE):
             args = get_args_research([])
+            args.harness = resolve_harness_name()
+            args.harness = resolve_research_harness(args.harness)
             args.category = os.getenv("CATEGORY") or DEFAULT_CATEGORY
             instance_id = os.getenv("INSTANCE_ID") or DEFAULT_INSTANCE_ID
             validate_selection(args.category, instance_id)

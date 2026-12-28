@@ -4,6 +4,11 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 ## [Unreleased]
 
+### Added
+
+- Added a pluggable research harness protocol and registry, plus a built-in adapter with skill prompts, task events, and token budget tracking.
+- Added harness selection to research runs, harness diagnostics to `ai-researcher doctor`, and `ai-researcher harness list` to show registered adapters and detected external binaries.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
