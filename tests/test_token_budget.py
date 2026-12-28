@@ -134,6 +134,11 @@ def test_builtin_pricing(model, expected):
     assert estimated
 
 
+def test_trustedrouter_reported_charge_wins_over_litellm():
+    response = SimpleNamespace(_hidden_params={"response_cost": 0.0}, usage=SimpleNamespace(cost_microdollars=1250))
+    assert estimate_cost_usd("openai/provider/model", 100, 100, response=response, env={}) == (0.00125, False)
+
+
 def test_cost_precedence_and_cache_rates():
     response = SimpleNamespace(_hidden_params={"response_cost": 0}, usage=SimpleNamespace(cost=2))
     override = {"MODEL_COST_PER_1M_INPUT": "4", "MODEL_COST_PER_1M_OUTPUT": "6"}

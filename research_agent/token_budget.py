@@ -232,7 +232,10 @@ def estimate_cost_usd(
 ) -> tuple[float | None, bool]:
     """Return the best available USD cost and whether it was estimated."""
     usage = response_field(response, "usage")
+    # TrustedRouter reports the charge in microdollars. LiteLLM has no prices for it and can return 0.
+    microdollars = _numeric_cost(response_field(usage, "cost_microdollars"))
     for value in (
+        microdollars / 1_000_000 if microdollars is not None else None,
         response_field(response_field(response, "_hidden_params"), "response_cost"),
         response_field(usage, "cost"),
     ):
