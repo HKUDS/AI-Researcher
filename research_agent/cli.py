@@ -11,14 +11,23 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from importlib import metadata, util
 from pathlib import Path
-from urllib.parse import quote
 
+from research_agent.diagnostics import credential_pattern as _credential_pattern
+from research_agent.diagnostics import redact as _redact
+from research_agent.harness import (
+    HarnessConfig,
+    HarnessUnavailableError,
+    detect_external_harness_binaries,
+    list_harnesses,
+    summarize_harness_config,
+)
 from research_agent.workflow_config import (
     DEFAULT_CATEGORY,
     DEFAULT_INSTANCE_ID,
     DETAILED_IDEA_MODE,
     PAPER_MODE,
     REFERENCE_IDEA_MODE,
+    resolve_research_harness,
     validate_selection,
 )
 
@@ -34,6 +43,7 @@ RUN_MODES = {
     "reference": REFERENCE_IDEA_MODE,
 }
 WORKFLOW_SETTINGS = {
+    "harness": "AGENT_HARNESS",
     "category": "CATEGORY",
     "instance_id": "INSTANCE_ID",
     "model": "COMPLETION_MODEL",
@@ -50,9 +60,6 @@ WORKFLOW_SETTINGS = {
     "max_cost_usd": "MAX_COST_USD",
     "usage_report": "TOKEN_USAGE_REPORT_PATH",
 }
-CREDENTIAL_NAME = re.compile(
-    r"(?:^|_)(?:KEY|SECRET|PASSWORD|TOKEN|CREDENTIALS?)(?:_|$)", re.IGNORECASE
-)
 
 
 class CLIError(ValueError):
@@ -125,35 +132,6 @@ def temporary_environment(overrides: Mapping[str, str]) -> Iterator[None]:
         for name in os.environ.keys() - original.keys():
             del os.environ[name]
         os.environ.update(original)
-
-
-def _credential_pattern(*layers: Mapping[str, str]) -> re.Pattern | None:
-    secrets = {
-        variant
-        for layer in layers
-        for name, value in layer.items()
-        if value
-        and CREDENTIAL_NAME.search(name)
-        and name not in {"TOKEN_USAGE_LOG", "TOKEN_USAGE_REPORT_PATH"}
-        for variant in (value, quote(value, safe=""))
-    }
-    if not secrets:
-        return None
-    return re.compile(
-        "|".join(re.escape(value) for value in sorted(secrets, key=len, reverse=True))
-    )
-
-
-def _redact(value, pattern: re.Pattern | None):
-    if pattern is None:
-        return value
-    if isinstance(value, str):
-        return pattern.sub("[redacted]", value)
-    if isinstance(value, list):
-        return [_redact(item, pattern) for item in value]
-    if isinstance(value, dict):
-        return {key: _redact(item, pattern) for key, item in value.items()}
-    return value
 
 
 def print_report(report: dict, *, as_json: bool, title: str) -> None:
@@ -252,6 +230,32 @@ def _sandbox_check(env: Mapping[str, str], *, check_docker: bool) -> dict:
     return result
 
 
+def _harness_check(env: Mapping[str, str]) -> dict:
+    try:
+        summary = summarize_harness_config(env)
+    except ValueError as error:
+        return {"status": "error", "message": f"Check AGENT_HARNESS and the harness settings. {error}"}
+
+    result = {"status": "ok", **summary}
+    if summary["effective_harness"] is None:
+        result.update(
+            status="error",
+            message="The configured harness is unavailable. Use ai-researcher harness list to check adapters.",
+        )
+    return result
+
+
+def _list_harnesses(args: argparse.Namespace) -> int:
+    env, credentials = _read_environment()
+    try:
+        adapters = list_harnesses(env)
+    except ValueError as error:
+        raise CLIError(_redact(str(error), credentials)) from None
+    report = {"registered_harnesses": adapters, "detected_binaries": detect_external_harness_binaries(env)}
+    print_report(_redact(report, credentials), as_json=args.json, title="AI-Researcher harnesses")
+    return 0
+
+
 def _doctor(args: argparse.Namespace) -> int:
     python_ok = sys.version_info >= (3, 11)
     runtime = {
@@ -289,6 +293,7 @@ def _doctor(args: argparse.Namespace) -> int:
         "search": _search_config(env),
         "sandbox": _sandbox_check(env, check_docker=args.check_docker),
         "budget": budget,
+        "harness": _harness_check(env),
         "extras": {package: _installed(package) for package in EXTRAS},
         "tools": _tools(TOOLS),
     }
@@ -354,6 +359,7 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
     from research_agent.inno.environment.local_sandbox import VALID_EXECUTION_MODES
 
     _add_workflow_arguments(parser)
+    parser.add_argument("--harness", help="Set AGENT_HARNESS for this run (builtin by default).")
     parser.add_argument(
         "--mode",
         choices=RUN_MODES,
@@ -437,6 +443,16 @@ def _run(args: argparse.Namespace) -> int:
     from research_agent.inno.environment.local_sandbox import resolve_execution_mode
 
     env, credentials, plan = _workflow_plan(args)
+    try:
+        harness = HarnessConfig.from_env(env)
+        if args.dry_run:
+            plan.update(
+                harness=harness.harness,
+                effective_harness=resolve_research_harness(harness.harness, env),
+            )
+    except (ValueError, HarnessUnavailableError) as error:
+        raise CLIError(_redact(str(error), credentials)) from None
+    env["AGENT_HARNESS"] = harness.harness
     idea = _read_input(args.idea, args.idea_file, "idea")
     references = _read_input(args.references, args.references_file, "references")
     mode = RUN_MODES[args.mode]
@@ -605,6 +621,12 @@ def cli(argv: Sequence[str] | None = None) -> int:
         "--strict", action="store_true", help="Exit with status 1 if a check fails."
     )
     doctor.set_defaults(handler=_doctor)
+
+    harness = commands.add_parser("harness", help="Inspect research agent harnesses.")
+    harness_commands = harness.add_subparsers(dest="harness_command", required=True)
+    listing = harness_commands.add_parser("list", help="List adapters and detected binaries.")
+    listing.add_argument("--json", action="store_true", help="Print the list as JSON.")
+    listing.set_defaults(handler=_list_harnesses)
 
     _add_run_arguments(commands.add_parser("run", help="Run the research workflow."))
     add_paper_arguments(

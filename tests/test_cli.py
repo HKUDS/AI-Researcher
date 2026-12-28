@@ -32,6 +32,11 @@ def isolated_configuration(monkeypatch, tmp_path):
     for key in (
         *KEYS,
         *research_cli.WORKFLOW_SETTINGS.values(),
+        "HARNESS",
+        "HARNESS_ARGS",
+        "HARNESS_MODEL",
+        "HARNESS_TIMEOUT",
+        "HARNESS_MAX_TURNS",
         "CHEEP_MODEL",
         "EMBEDDING_MODEL",
         "API_BASE_URL",
@@ -151,7 +156,7 @@ def test_doctor_reads_overlay_and_redacts_all_diagnostics(
     monkeypatch.setattr(
         research_cli.shutil,
         "which",
-        lambda name: f"/bin/{name}" if name == "git" else None,
+        lambda name, *, path=None: f"/bin/{name}" if name == "git" else None,
     )
     original = os.environ.copy()
     assert (
@@ -170,7 +175,7 @@ def test_doctor_reads_overlay_and_redacts_all_diagnostics(
     ):
         assert value not in out + err
     assert err == ""
-    sections = ("runtime", "llm", "search", "sandbox", "budget", "extras", "tools")
+    sections = ("runtime", "llm", "search", "sandbox", "budget", "harness", "extras", "tools")
     if as_json:
         report = json.loads(out)
         assert tuple(report) == sections
