@@ -33,6 +33,7 @@ def clean_llm_env(monkeypatch):
         "LLM_PROVIDER", "LLM_API_KEY", "COMPLETION_MODEL", "CHEEP_MODEL", "EMBEDDING_MODEL",
         "API_BASE_URL", "OPENAI_API_BASE", "OPENAI_BASE_URL", "OPENAI_API_BASE_URL",
         "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
+        "TRUSTEDROUTER_API_KEY", "TRUSTEDROUTER_API_BASE",
         "DEEPSEEK_API_BASE", "OPENROUTER_API_BASE", "OLLAMA_API_BASE", "VLLM_API_BASE",
     ):
         monkeypatch.delenv(variable, raising=False)
@@ -72,6 +73,9 @@ def test_completion_presets(monkeypatch, provider, model, routed_model, key_env,
     ("model", "base", "expected", "routed"),
     [
         ("openrouter/google/gemini", None, "openrouter", "openrouter/google/gemini"),
+        ("trustedrouter/google/gemini", None, "trustedrouter", "openai/google/gemini"),
+        ("trustedrouter/openai/gpt-oss-120b", None, "trustedrouter", "openai/openai/gpt-oss-120b"),
+        ("trustedrouter/auto", None, "trustedrouter", "openai/trustedrouter/auto"),
         ("anthropic/claude", None, "anthropic", "anthropic/claude"),
         ("gemini/gemini", None, "gemini", "gemini/gemini"),
         ("deepseek/deepseek-reasoner", None, "deepseek", "deepseek/deepseek-reasoner"),
@@ -84,6 +88,7 @@ def test_completion_presets(monkeypatch, provider, model, routed_model, key_env,
         ("gpt-oss", "https://gateway.example/v1", "openai_compatible", "openai/gpt-oss"),
         ("qwen3", "http://127.0.0.1:11434", "ollama", "ollama/qwen3"),
         ("google/gemini", "https://openrouter.ai/api/v1", "openrouter", "openrouter/google/gemini"),
+        ("google/gemini", "https://api.trustedrouter.com/v1", "trustedrouter", "openai/google/gemini"),
         ("gpt-4o", "https://api.openai.com/v1", "openai", "gpt-4o"),
     ],
 )
@@ -108,12 +113,14 @@ def test_explicit_provider_and_model_prefix_override_default(monkeypatch):
     ("provider", "provider_base"),
     [
         ("openrouter", "OPENROUTER_API_BASE"),
+        ("trustedrouter", "TRUSTEDROUTER_API_BASE"),
         ("ollama", "OLLAMA_API_BASE"),
         ("vllm", "VLLM_API_BASE"),
         ("deepseek", "DEEPSEEK_API_BASE"),
     ],
 )
 def test_api_base_precedence(monkeypatch, provider, provider_base):
+    monkeypatch.setenv("LLM_API_KEY", "generic-key")
     levels = [
         ("API_BASE_URL", "https://generic.example/v1"),
         ("OPENAI_API_BASE", "https://openai-api-base.example/v1"),
@@ -185,6 +192,39 @@ def test_openrouter_chat_preserves_separate_openai_embeddings(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "embedding-key")
     assert build_completion_kwargs("openrouter/provider/model")["api_key"] == "router-key"
     assert resolve_openai_client_kwargs() == {"api_key": "embedding-key"}
+
+
+def test_trustedrouter_uses_its_own_key_and_names_the_app(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "router-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    with pytest.raises(ValueError, match="TRUSTEDROUTER_API_KEY"):
+        build_completion_kwargs("trustedrouter/provider/model")
+    monkeypatch.setenv("TRUSTEDROUTER_API_KEY", "trusted-key")
+    expected = {
+        "model": "openai/provider/model",
+        "api_key": "trusted-key",
+        "api_base": "https://api.trustedrouter.com/v1",
+        "extra_headers": {"X-Title": "AI-Researcher"},
+    }
+    assert build_completion_kwargs("trustedrouter/provider/model") == expected
+    assert build_completion_kwargs("provider/model", provider="trustedrouter") == expected
+    for other in ("openrouter/provider/model", "gpt-4o"):
+        assert "extra_headers" not in build_completion_kwargs(other)
+
+
+def test_trustedrouter_embeddings(monkeypatch):
+    monkeypatch.setenv("COMPLETION_MODEL", "trustedrouter/provider/model")
+    monkeypatch.setenv("TRUSTEDROUTER_API_KEY", "trusted-key")
+    assert resolve_openai_client_kwargs() == {
+        "api_key": "trusted-key",
+        "base_url": "https://api.trustedrouter.com/v1",
+        "default_headers": {"X-Title": "AI-Researcher"},
+    }
+    monkeypatch.setenv("OPENAI_API_KEY", "embedding-key")
+    assert resolve_openai_client_kwargs() == {"api_key": "embedding-key"}
+    monkeypatch.delenv("TRUSTEDROUTER_API_KEY")
+    with pytest.raises(ValueError, match="TRUSTEDROUTER_API_KEY"):
+        resolve_openai_client_kwargs(provider="trustedrouter")
 
 
 def test_summary_redacts_credentials_and_reports_models(monkeypatch):
@@ -291,6 +331,8 @@ def test_web_settings_show_provider_and_model_fields(monkeypatch):
     for key in ("LLM_PROVIDER", "COMPLETION_MODEL", "CHEEP_MODEL", "EMBEDDING_MODEL", "API_BASE_URL", "LLM_API_KEY"):
         assert web["is_api_related"](key)
         assert key in web["DEFAULT_ENV_TEMPLATE"]
+    assert web["is_api_related"]("TRUSTEDROUTER_API_KEY")
+    assert web["get_api_guide"]("TRUSTEDROUTER_API_KEY").startswith("https://trustedrouter.com/console/api-keys")
 
 
 def test_release_version_is_consistent(monkeypatch):

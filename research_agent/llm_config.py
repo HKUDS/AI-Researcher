@@ -18,6 +18,7 @@ class _Preset:
     key_env: str | None = None
     base_env: str | None = None
     default_base: str | None = None
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 _PRESETS = {
@@ -26,6 +27,10 @@ _PRESETS = {
     "gemini": _Preset("GEMINI_API_KEY"),
     "deepseek": _Preset("DEEPSEEK_API_KEY", "DEEPSEEK_API_BASE", "https://api.deepseek.com"),
     "openrouter": _Preset("OPENROUTER_API_KEY", "OPENROUTER_API_BASE", "https://openrouter.ai/api/v1"),
+    "trustedrouter": _Preset(
+        "TRUSTEDROUTER_API_KEY", "TRUSTEDROUTER_API_BASE", "https://api.trustedrouter.com/v1",
+        headers={"X-Title": "AI-Researcher"},
+    ),
     "ollama": _Preset(base_env="OLLAMA_API_BASE", default_base="http://localhost:11434"),
     "vllm": _Preset(base_env="VLLM_API_BASE", default_base="http://localhost:8000/v1"),
     # Existing OpenAI SDK configurations use this key for compatible servers.
@@ -39,6 +44,7 @@ _PROVIDER_HOSTS = {
     "generativelanguage.googleapis.com": "gemini",
     "api.deepseek.com": "deepseek",
     "openrouter.ai": "openrouter",
+    "api.trustedrouter.com": "trustedrouter",
 }
 
 
@@ -114,9 +120,13 @@ def infer_provider(model: str, api_base: str | None = None, provider: str | None
 def resolve_model_name(model: str, provider: str | None = None, api_base: str | None = None) -> str:
     """Return the model name with any routing prefix required by LiteLLM."""
     prefix = _model_prefix(model)
-    if prefix and prefix not in _OPENAI_COMPATIBLE:
+    if prefix and prefix not in _OPENAI_COMPATIBLE and prefix != "trustedrouter":
         return model
     preset = infer_provider(model, api_base, provider)
+    if preset == "trustedrouter":
+        # LiteLLM has no TrustedRouter route. Its own models, such as trustedrouter/auto, keep the prefix as vendor.
+        _, _, model_id = model.partition("/")
+        return f"openai/{model_id if prefix and '/' in model_id else model}"
     if prefix:
         _, _, model = model.partition("/")
     if preset in _OPENAI_COMPATIBLE:
@@ -152,6 +162,12 @@ def resolve_provider_config(
     return ProviderConfig(provider, api_base, api_key or None)
 
 
+def _require_own_key(config: ProviderConfig) -> None:
+    """Stop LiteLLM and the OpenAI SDK from sending OPENAI_API_KEY to TrustedRouter when its key is unset."""
+    if config.provider == "trustedrouter" and not config.api_key:
+        raise ValueError("Set TRUSTEDROUTER_API_KEY or LLM_API_KEY to use TrustedRouter.")
+
+
 def build_completion_kwargs(
     model: str,
     *,
@@ -168,6 +184,9 @@ def build_completion_kwargs(
     config = resolve_provider_config(
         model, api_base=api_base or base_url or extra_base, api_key=api_key or extra_key, provider=provider
     )
+    _require_own_key(config)
+    if headers := _PRESETS[config.provider].headers:
+        kwargs["extra_headers"] = {**headers, **(kwargs.get("extra_headers") or {})}
     kwargs.update(
         model=resolve_model_name(model, config.provider, config.api_base),
         api_base=config.api_base,
@@ -178,16 +197,16 @@ def build_completion_kwargs(
 
 def resolve_openai_client_kwargs(
     *, api_base: str | None = None, api_key: str | None = None, provider: str | None = None
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Build OpenAI SDK arguments for embeddings and compatible endpoints."""
     model = "" if provider or api_base else os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
     config = resolve_provider_config(model, api_base=api_base, api_key=api_key, provider=provider)
 
     # Native chat providers use OpenAI embeddings unless a compatible endpoint is configured.
-    # Preserve OpenRouter chat setups with separate OpenAI embedding credentials.
+    # Preserve OpenRouter and TrustedRouter chat setups with separate OpenAI embedding credentials.
     explicit_base = api_base or any(os.getenv(name) for name in _BASE_URL_ENV)
     if config.provider in {"anthropic", "gemini", "deepseek"} or (
-        config.provider == "openrouter"
+        config.provider in {"openrouter", "trustedrouter"}
         and not (provider or explicit_base)
         and (api_key or os.getenv("OPENAI_API_KEY"))
     ):
@@ -197,10 +216,13 @@ def resolve_openai_client_kwargs(
             if value
         }
 
+    _require_own_key(config)
     base_url = config.api_base
     if config.provider == "ollama" and base_url and not urlsplit(base_url).path.rstrip("/").endswith("/v1"):
         base_url = f"{base_url.rstrip('/')}/v1"
-    return {key: value for key, value in {"api_key": config.api_key, "base_url": base_url}.items() if value}
+    headers = dict(_PRESETS[config.provider].headers)
+    client_kwargs = {"api_key": config.api_key, "base_url": base_url, "default_headers": headers}
+    return {key: value for key, value in client_kwargs.items() if value}
 
 
 def summarize_provider_config(env: Mapping[str, str] | None = None) -> ProviderSummary:

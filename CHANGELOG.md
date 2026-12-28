@@ -8,6 +8,7 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 - Added a pluggable research harness protocol and registry, plus a built-in adapter with skill prompts, task events, and token budget tracking.
 - Added harness selection to research runs, harness diagnostics to `ai-researcher doctor`, and `ai-researcher harness list` to show registered adapters and detected external binaries.
+- Added a TrustedRouter provider preset for research, paper, and embedding requests, selected with `LLM_PROVIDER=trustedrouter` or a `trustedrouter/` model prefix.
 
 ## [0.3.0] - 2026-12-27
 

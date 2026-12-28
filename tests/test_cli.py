@@ -45,6 +45,7 @@ def isolated_configuration(monkeypatch, tmp_path):
         "OPENAI_API_BASE_URL",
         "DEEPSEEK_API_BASE",
         "OPENROUTER_API_BASE",
+        "TRUSTEDROUTER_API_BASE",
         "OLLAMA_API_BASE",
         "VLLM_API_BASE",
         "SERPER_API_KEY",
