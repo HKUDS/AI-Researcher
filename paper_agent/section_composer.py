@@ -9,6 +9,29 @@ from typing import Dict, List, Optional
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from benchmark_collection.utils.openai_utils import GPTClient
+from research_agent.llm_config import DEFAULT_COMPLETION_MODEL
+
+
+logger = logging.getLogger(__name__)
+
+
+def research_artifacts(research_field, instance_id):
+    """Find the agent cache and matching workplace from a research run."""
+    legacy = Path("paper_agent") / research_field / instance_id
+    workplace = os.getenv("WORKPLACE_NAME") or "workplace"
+    model = (os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL).replace("/", "__").replace(":", "_")
+    research_dir = Path("research_agent")
+    cache_prefix = os.getenv("CACHE_PATH") or "cache"
+    candidates = [(path, legacy / "workplace") for path in sorted(legacy.glob("cache_*"))]
+    for run_id in (instance_id, f"{instance_id}_idea"):
+        candidates.append((
+            research_dir / f"{cache_prefix}_{run_id}_{model}",
+            research_dir / "workplace_paper" / f"task_{run_id}_{model}" / workplace / workplace,
+        ))
+    matches = [(cache / "agents", work) for cache, work in candidates if (cache / "agents").is_dir()]
+    if not matches:
+        raise ValueError("No research agent cache was found. Complete a research run for the selected category, instance and model first.")
+    return max(matches, key=lambda match: match[0].stat().st_mtime_ns)
 
 
 def setup_logging(research_field):
@@ -16,6 +39,8 @@ def setup_logging(research_field):
     os.makedirs(f"{research_field}/target_sections", exist_ok=True)
     os.makedirs(f"{research_field}/methodology_checkpoints", exist_ok=True)
     
+    if logging.getLogger("paper_agent").handlers or logging.getLogger().handlers:
+        return
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s - %(levelname)s - %(message)s',
@@ -52,7 +77,7 @@ class SectionComposer(ABC):
         filename = f"{self.research_field}/temp/{self.timestamp}_{step}.log"
         with open(filename, 'w', encoding='utf-8') as f:
             f.write(content)
-        logging.info(f"Written intermediate result to {filename}")
+        logger.info(f"Written intermediate result to {filename}")
 
     def get_checkpoint_path(self, target_paper: str) -> str:
         """Get checkpoint directory path for the target paper"""
@@ -67,7 +92,7 @@ class SectionComposer(ABC):
         checkpoint_file = os.path.join(checkpoint_dir, f"{step}.json")
         with open(checkpoint_file, 'w', encoding='utf-8') as f:
             json.dump(data, f, indent=2)
-        logging.info(f"Saved checkpoint: {checkpoint_file}")
+        logger.info(f"Saved checkpoint: {checkpoint_file}")
 
     def load_checkpoint(self, target_paper: str, step: str) -> Optional[Dict]:
         """Load checkpoint data if exists"""
@@ -102,14 +127,14 @@ class SectionComposer(ABC):
             bundled_dir = Path(__file__).resolve().parent / relative_dir
             template_files = list(bundled_dir.glob("*_template.txt"))
         if not template_files:
-            logging.warning("No templates found. Will proceed without template.")
+            logger.warning("No templates found. Will proceed without template.")
             return ""
         
         selected_template = random.choice(template_files)
         try:
             return selected_template.read_text(encoding="utf-8")
         except Exception as e:
-            logging.error(f"Error reading template {selected_template}: {str(e)}")
+            logger.error(f"Error reading template {selected_template}: {str(e)}")
             return ""
 
     @abstractmethod

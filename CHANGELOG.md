@@ -6,20 +6,35 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 ### Added
 
-- Added research-agent configuration for OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Ollama, vLLM, and custom OpenAI-compatible endpoints. [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
-- Added configurable web and academic search with Tavily, Serper, legacy Bing, DuckDuckGo, Semantic Scholar, and arXiv. [#24](https://github.com/HKUDS/AI-Researcher/issues/24)
+- Added a pluggable research harness protocol and registry, plus a built-in adapter with skill prompts, task events, and token budget tracking.
+- Added harness selection to research runs, harness diagnostics to `ai-researcher doctor`, and `ai-researcher harness list` to show registered adapters and detected external binaries.
+- Registered Claude Code, Codex CLI, Pi Coding Agent, and OpenHarness adapters with streamed events, token budget tracking, session resumption, and task timeouts.
 - Added `webrouter` as an opt-in keyless web search provider (`SEARCH_PROVIDER=webrouter`, `ai-researcher[webrouter]` extra). It is not part of `auto`.
-- Added native execution with `EXECUTION_MODE=local` and automatic Docker detection with `EXECUTION_MODE=auto`. Local execution uses the current Python environment or `LOCAL_PYTHON`. [#12](https://github.com/HKUDS/AI-Researcher/issues/12)
+
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- Added `ai-researcher doctor`, `run`, `paper`, and `ui` for credential-safe diagnostics, research and paper generation with dry runs, and Web GUI launch. Added `benchmark` commands to inspect bundled instances and launch collection scripts. [#118](https://github.com/HKUDS/AI-Researcher/pull/118)
+- Added LLM routing for OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter, Ollama, vLLM, and custom OpenAI-compatible endpoints. [#107](https://github.com/HKUDS/AI-Researcher/pull/107) · [#67](https://github.com/HKUDS/AI-Researcher/issues/67)
+- Added configurable web and academic search with Tavily, Serper, legacy Bing, DuckDuckGo, Semantic Scholar, and arXiv. [#109](https://github.com/HKUDS/AI-Researcher/pull/109) · [#24](https://github.com/HKUDS/AI-Researcher/issues/24)
+- Added native execution without Docker through `LocalSandbox` and automatic Docker detection with `EXECUTION_MODE=auto`. Local runs use the current Python environment or `LOCAL_PYTHON`. [#113](https://github.com/HKUDS/AI-Researcher/pull/113) · [#12](https://github.com/HKUDS/AI-Researcher/issues/12)
+- Added real-time token and estimated cost tracking for research and paper generation, optional JSON or JSONL reports, and per-run limits that stop further requests when reached. [#114](https://github.com/HKUDS/AI-Researcher/pull/114) · [#49](https://github.com/HKUDS/AI-Researcher/issues/49)
 
 ### Changed
 
-- Updated dependency constraints and moved browser, media, WebUI, retrieval, and development dependencies into optional extras.
-- Made multi-provider search the Markdown browser default. With no API keys, it tries DuckDuckGo, Semantic Scholar, and arXiv, and starts without the Bing key warning. [#24](https://github.com/HKUDS/AI-Researcher/issues/24)
+- Adopted PEP 621 project metadata, updated dependency constraints, and moved browser, media, Web GUI, retrieval, and development dependencies into optional extras. [#107](https://github.com/HKUDS/AI-Researcher/pull/107)
+- Made multi-provider search the Markdown browser default, with keyless fallback through DuckDuckGo, Semantic Scholar, and arXiv. [#109](https://github.com/HKUDS/AI-Researcher/pull/109)
+- Grouped README news by release and moved older announcements into a collapsible section. [#108](https://github.com/HKUDS/AI-Researcher/pull/108)
+- Reworked the Gradio 5 Web GUI with live conversation and usage updates, workflow examples, and log and PDF downloads. [#115](https://github.com/HKUDS/AI-Researcher/pull/115)
 
 ### Fixed
 
-- Use exact Docker container names, refresh published ports when reusing containers, and report actionable Docker startup and connection errors.
-- Handle local workplace paths in terminal and Markdown browser tools and fall back to `find` when `tree` is unavailable.
+- Fixed the installed `ai-researcher`, `paper-agent`, and `benchmark` console entry points. [#118](https://github.com/HKUDS/AI-Researcher/pull/118)
+- Fixed Web GUI startup, mode dispatch, and example selection. Saved settings apply on the next run without logging credentials or persisting inherited shell values. [#115](https://github.com/HKUDS/AI-Researcher/pull/115)
+- Fixed research runs without BrowserGym, experiment checkpoint resumption, and paper generation from current research outputs. LaTeX compilation failures now surface to the user. [#115](https://github.com/HKUDS/AI-Researcher/pull/115)
+- Matched Docker containers by exact name, refreshed published ports on reuse, and improved startup and connection errors. [#113](https://github.com/HKUDS/AI-Researcher/pull/113)
+- Fixed local workplace paths in terminal and Markdown browser tools and fell back to `find` when `tree` is unavailable. [#113](https://github.com/HKUDS/AI-Researcher/pull/113)
 
 ## [0.2.5] - 2026-12-19
 

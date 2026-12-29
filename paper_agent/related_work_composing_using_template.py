@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import json
 import asyncio
 import logging
@@ -6,7 +7,9 @@ from tqdm import tqdm
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from benchmark_collection.utils.openai_utils import GPTClient
-from paper_agent.section_composer import SectionComposer, setup_logging
+from paper_agent.section_composer import SectionComposer, research_artifacts, setup_logging
+
+logger = logging.getLogger(__name__)
 
 class RelatedWorkComposer(SectionComposer):
     def __init__(self, research_field: str, structure_iterations: int = 3):
@@ -24,7 +27,7 @@ Content to analyze:
 
 Guidelines for structure generation:
 1. SECTION ORGANIZATION:
-   - Main section should be "Related Work" (with latex command \section{{Related Work}})
+   - Main section should be "Related Work" (with latex command \\section{{Related Work}})
    - Use 2-3 subsections for different research directions/categories
    - Group related papers logically under each subsection
    - Ensure proper flow from foundational to advanced topics
@@ -50,21 +53,21 @@ Guidelines for structure generation:
    - Relevance to the proposed work
 
 4. STRUCTURE FORMAT:
-   \section{{Related Work}}
+   \\section{{Related Work}}
 
-   \subsection{{Related Research Direction 1}}
+   \\subsection{{Related Research Direction 1}}
    % [Key approaches and limitations]
    % [Connection to modern approaches]
    
-   \subsection{{Related Research Direction 2}}
+   \\subsection{{Related Research Direction 2}}
    % [Key architectures and innovations]
    % [Remaining challenges]
    
-   \subsection{{Related Research Direction 3}}
+   \\subsection{{Related Research Direction 3}}
    % [Recent innovations]
    % [Future directions]
 
-   % Do not use \subsubsection
+   % Do not use \\subsubsection
 
 Output only the LaTeX structure with comments as specified above."""
 
@@ -74,7 +77,7 @@ Output only the LaTeX structure with comments as specified above."""
         writing_template = self.get_random_template()
         
         prompt = f"""Write or revise the following subsection of the related work:
-\subsection{{{subsection}}}
+\\subsection{{{subsection}}}
 
 CURRENT TEXT (if any):
 {current_text}
@@ -133,13 +136,13 @@ Current related work text:
 
 CHECKLIST FOR REVISION:
 
-1. \section{{Related Work}} is directly followed by the subsections, without section-level text.
+1. \\section{{Related Work}} is directly followed by the subsections, without section-level text.
 2. Each subsection first discusses the related works, and then shortly discusses the relative contribution of our work. No other content.
 3. Discussion on related works should have at least two times the length of the discussion on the contribution of our work.
 4. Each subsection should cite at least 4 papers, and at most 10 papers.
 5. Each subsection should contains one to two paragraphs.
 6. No equations
-7. Properly cite the related works using the \cite{{}} command
+7. Properly cite the related works using the \\cite{{}} command
 8. List all reference papers with all publication information at the end, in the bibtex format.
 
 Output the revised related work section incorporating all these improvements. Reply with LaTeX code only."""
@@ -149,17 +152,12 @@ Output the revised related work section incorporating all these improvements. Re
     def read_related_papers(self, papers_dir):
         """Read all related papers from the papers directory"""
         papers_content = []
-        for filename in os.listdir(papers_dir):
-            if filename.endswith('.txt') or filename.endswith('.json'):
+        for path in sorted(Path(papers_dir).glob("*")):
+            if path.suffix in {".txt", ".json", ".tex"} and path.is_file():
                 try:
-                    with open(os.path.join(papers_dir, filename), 'r', encoding='utf-8') as f:
-                        content = f.read()
-                        papers_content.append({
-                            'filename': filename,
-                            'content': content
-                        })
-                except Exception as e:
-                    logging.error(f"Error reading paper file {filename}: {str(e)}")
+                    papers_content.append({"filename": path.name, "content": path.read_text(encoding="utf-8")})
+                except (OSError, UnicodeError) as error:
+                    logger.warning("Error reading paper file %s: %s", path.name, error)
         return papers_content
     
     async def compose_section(self, agent_dir: str, papers_dir: str, benchmark_path: str, target_paper: str) -> str:
@@ -170,6 +168,7 @@ Output the revised related work section incorporating all these improvements. Re
         agent_files = [
             'prepare_agent.json',
             'survey_agent.json',
+            'code_survey_agent.json',
 
             # 'coding_plan_agent.json',
             # 'machine_learning_agent.json',
@@ -178,10 +177,13 @@ Output the revised related work section incorporating all these improvements. Re
             # 'experiment_analysis_agent_iter_refine_1.json',
             # 'machine_learning_agent_iter_refine_1.json',
         ]
+        agent_files = [name for name in agent_files if (Path(agent_dir) / name).is_file()]
+        if not agent_files:
+            raise ValueError("The research run has no saved agent output for this paper section.")
         
         # Read related papers
         related_papers = self.read_related_papers(papers_dir)
-        logging.info(f"Found {len(related_papers)} related papers in {papers_dir}")
+        logger.info(f"Found {len(related_papers)} related papers in {papers_dir}")
 
         # Step 1: Iterative structure generation
         structure = ""
@@ -189,10 +191,10 @@ Output the revised related work section incorporating all these improvements. Re
         
         if structure_checkpoint:
             structure = structure_checkpoint["final_structure"]
-            logging.info("Loaded structure from checkpoint")
+            logger.info("Loaded structure from checkpoint")
         else:
             for iteration in range(self.structure_iterations):
-                logging.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
+                logger.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
                 
                 # Process agent files for literature information
                 for idx, agent_file in enumerate(tqdm(agent_files, desc="Processing agent files")):
@@ -217,7 +219,7 @@ Output the revised related work section incorporating all these improvements. Re
         
         if subsection_checkpoint:
             subsection_contents = subsection_checkpoint
-            logging.info("Loaded subsection contents from checkpoint")
+            logger.info("Loaded subsection contents from checkpoint")
         else:
             for subsection_id, subsection in enumerate(tqdm(subsections, desc="Detailizing subsections")):
                 related_work_part = ''
@@ -268,7 +270,7 @@ Output the revised related work section incorporating all these improvements. Re
         
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(final_related_work)
-        logging.info(f"Saved final related work to {output_path}")
+        logger.info(f"Saved final related work to {output_path}")
 
         return final_related_work
 
@@ -277,23 +279,15 @@ async def related_work_composing(research_field: str, instance_id: str):
     
     composer = RelatedWorkComposer(research_field=research_field, structure_iterations=1)
     
-    proj_dir = f'./paper_agent/{research_field}/{instance_id}/'
-    # target_paper = "Knowledge Graph Self-Supervised Rationalization for Recommendation"
-    # target_paper = 'Heterogeneous Graph Contrastive Learning for Recommendation'
-    cache_dirs = [d for d in os.listdir(proj_dir) if d.startswith('cache_')]
-    if not cache_dirs:
-        raise ValueError("No cache directory found")
-    agent_dir = os.path.join(proj_dir, cache_dirs[-1], 'agents')
-    
-    benchmark_path = f'./benchmark/final/{research_field}/{instance_id}.json'
-    papers_dir = os.path.join(proj_dir, 'workplace', 'papers')
-    
+    agent_dir, workplace = research_artifacts(research_field, instance_id)
+    benchmark_path = f"./benchmark/final/{research_field}/{instance_id}.json"
+    papers_dir = workplace / "papers"
     try:
         related_work = await composer.compose_section(
             agent_dir, papers_dir, benchmark_path, instance_id)
-        logging.info("Related work composition completed")
+        logger.info("Related work composition completed")
     except Exception as e:
-        logging.error(f"Error during related work composition: {str(e)}")
+        logger.error(f"Error during related work composition: {str(e)}")
         raise
 
 if __name__ == "__main__":

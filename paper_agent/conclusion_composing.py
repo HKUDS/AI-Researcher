@@ -8,6 +8,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from benchmark_collection.utils.openai_utils import GPTClient
 from paper_agent.section_composer import SectionComposer, setup_logging
 
+logger = logging.getLogger(__name__)
+
 class ConclusionComposer(SectionComposer):
     def __init__(self, research_field: str, structure_iterations: int = 2):
         super().__init__(research_field, "conclusion", structure_iterations)
@@ -20,7 +22,7 @@ class ConclusionComposer(SectionComposer):
             with open(section_path, 'r', encoding='utf-8') as f:
                 return f.read()
         except FileNotFoundError:
-            logging.warning(f"Section file {section_path} not found")
+            logger.warning(f"Section file {section_path} not found")
             return ""
 
     async def generate_or_revise_structure(self, content, current_structure, iteration):
@@ -35,7 +37,7 @@ Content to analyze:
 
 Guidelines for structure generation:
 1. STRUCTURE FORMAT:
-   \section{{Conclusion}}
+   \\section{{Conclusion}}
    
    % [Summary of Work]
    % - Brief recap of problem and motivation
@@ -150,10 +152,10 @@ Output the revised conclusion section incorporating all these improvements. Repl
         
         if structure_checkpoint:
             structure = structure_checkpoint["final_structure"]
-            logging.info("Loaded structure from checkpoint")
+            logger.info("Loaded structure from checkpoint")
         else:
             for iteration in range(self.structure_iterations):
-                logging.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
+                logger.info(f"Structure iteration {iteration + 1}/{self.structure_iterations}")
                 structure = await self.generate_or_revise_structure(
                     content_bundle, structure, iteration + 1)
                 self.write_temp_log(structure, f"iteration_{iteration+1}_final")
@@ -173,7 +175,7 @@ Output the revised conclusion section incorporating all these improvements. Repl
         
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(final_conclusion)
-        logging.info(f"Saved final conclusion to {output_path}")
+        logger.info(f"Saved final conclusion to {output_path}")
 
         return final_conclusion
 
@@ -185,9 +187,9 @@ async def conclusion_composing(research_field: str, instance_id: str):
     
     try:
         conclusion = await composer.compose_section(instance_id)
-        logging.info("Conclusion composition completed")
+        logger.info("Conclusion composition completed")
     except Exception as e:
-        logging.error(f"Error during conclusion composition: {str(e)}")
+        logger.error(f"Error during conclusion composition: {str(e)}")
         raise
 
 if __name__ == "__main__":

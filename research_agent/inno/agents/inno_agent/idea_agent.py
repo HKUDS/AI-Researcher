@@ -11,19 +11,14 @@ from research_agent.inno.tools.file_surfer_tool import (
 )
 from research_agent.inno.environment.markdown_browser import RequestsMarkdownBrowser
 from research_agent.inno.environment.docker_env import with_env as with_env_docker
-from research_agent.inno.tools.inno_tools.web_tools import with_env as with_env_web
 from research_agent.inno.environment.docker_env import DockerConfig, DockerEnv
-from research_agent.inno.environment.browser_env import BrowserEnv
 from research_agent.inno.types import Agent
 from inspect import signature
 from research_agent.inno.types import Result
 from research_agent.inno.tools.terminal_tools import gen_code_tree_structure, read_file, terminal_page_down, terminal_page_up, terminal_page_to, list_files
+from research_agent.inno.agents.inno_agent.survey_agent import get_paper_survey_agent
 from typing import List
 
-from research_agent.inno.tools.inno_tools.web_tools import (
-    google_scholar_search,
-    download_from_pdf_link,
-)
 
 def get_idea_agent(model: str, **kwargs):
     file_env: RequestsMarkdownBrowser = kwargs.get("file_env", None)
@@ -137,15 +132,6 @@ Remember: Your output will guide the implementation phase. Be thorough, innovati
         with_env_file(file_env)(tool) if "env" in signature(tool).parameters else tool
         for tool in tool_list
     ]
-
-    # web_tool_list = [
-    #     google_scholar_search,
-    #     download_from_pdf_link,
-    # ]
-    # web_tool_list = [
-    #     with_env_web(web_env)(tool) if "env" in signature(tool).parameters else tool
-    #     for tool in web_tool_list
-    # ]
 
     return Agent(
         name="Paper Survey Agent",

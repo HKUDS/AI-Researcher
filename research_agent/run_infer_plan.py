@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 from research_agent.response_utils import response_text, selected_reference_papers
 from research_agent.inno.workflow.flowcache import FlowModule, ToolModule, AgentModule
@@ -20,16 +22,21 @@ from research_agent.inno.environment.docker_env import DockerEnv, DockerConfig, 
 from research_agent.inno.environment.local_sandbox import (
     VALID_EXECUTION_MODES, LocalSandbox, create_execution_env,
 )
-from research_agent.inno.environment.browser_env import BrowserEnv
 from research_agent.inno.environment.markdown_browser import RequestsMarkdownBrowser
 import asyncio
 import argparse
 import os
 from pathlib import Path
-from typing import List, Dict, Any, Union
+from typing import TYPE_CHECKING, List, Dict, Any, Union
 from research_agent.inno.logger import MetaChainLogger
 import importlib
 from research_agent.inno.environment.utils import setup_dataset
+from research_agent.token_budget import (
+    TokenBudgetTracker, add_budget_arguments, budget_env_with_overrides, get_active_tracker, track_usage_run,
+)
+if TYPE_CHECKING:
+    from research_agent.inno.environment.browser_env import BrowserEnv
+
 # task_level = "task1"
 def warp_source_papers(source_papers):
     return "\n".join([f"Title: {source_paper['reference']}; You can use this paper in the following way: {source_paper['usage']}" for source_paper in source_papers])
@@ -52,6 +59,7 @@ def get_args():
     parser.add_argument("--category", type=str, default="vq")
     parser.add_argument("--references", help="Reference papers to use. Defaults to the benchmark references.")
     parser.add_argument("--ideas", help="Research idea to implement. Defaults to the benchmark task instructions.")
+    add_budget_arguments(parser)
     args = parser.parse_args()
     return args
 
@@ -59,8 +67,8 @@ class EvalMetadata(BaseModel):
     source_papers: List[dict] = Field(description="the list of source papers")
     reference_codebases: List[str] = Field(default_factory=list)
     task_instructions: str = Field(description="the task instructions")
-    date: str = Field(description="the date", pattern="^\d{4}-\d{2}-\d{2}$")  # YYYY-MM-DD format
-    date_limit: str = Field(description="the date limit", pattern="^\d{4}-\d{2}-\d{2}$")  # YYYY-MM-DD format
+    date: str = Field(description="the date", pattern=r"^\d{4}-\d{2}-\d{2}$")  # YYYY-MM-DD format
+    date_limit: str = Field(description="the date limit", pattern=r"^\d{4}-\d{2}-\d{2}$")  # YYYY-MM-DD format
 def load_instance(instance_path, task_level) -> Dict:
     with open(instance_path, "r", encoding="utf-8") as f:
         eval_instance = json.load(f)
@@ -91,8 +99,8 @@ def github_search(metadata: Dict) -> str:
     return github_result
 
 class InnoFlow(FlowModule):
-    def __init__(self, cache_path: str, log_path: Union[str, None, MetaChainLogger] = None, model: str = "gpt-4o-2024-08-06", code_env: DockerEnv | LocalSandbox | None = None, web_env: BrowserEnv = None, file_env: RequestsMarkdownBrowser = None):
-        super().__init__(cache_path, log_path, model)
+    def __init__(self, cache_path: str, log_path: Union[str, None, MetaChainLogger] = None, model: str = "gpt-4o-2024-08-06", code_env: DockerEnv | LocalSandbox | None = None, web_env: BrowserEnv = None, file_env: RequestsMarkdownBrowser = None, usage_tracker: TokenBudgetTracker | None = None):
+        super().__init__(cache_path, log_path, model, usage_tracker=usage_tracker)
         self.load_ins = ToolModule(load_instance, cache_path)
         self.git_search = ToolModule(github_search, cache_path)
         cheep_model = resolve_cheep_model()
@@ -100,7 +108,7 @@ class InnoFlow(FlowModule):
         self.download_papaer = ToolModule(download_arxiv_source_by_title, cache_path)
         self.coding_plan_agent = AgentModule(get_coding_plan_agent(model=cheep_model, code_env=code_env), self.client, cache_path)
         self.ml_agent = AgentModule(get_ml_agent(model=model, code_env=code_env), self.client, cache_path)
-        self.judge_agent = AgentModule(get_judge_agent(model=cheep_model, code_env=code_env, web_env=web_env, file_env=file_env), self.client, cache_path)
+        self.judge_agent = AgentModule(get_judge_agent(model=cheep_model, code_env=code_env, file_env=file_env), self.client, cache_path)
         self.survey_agent = AgentModule(get_survey_agent(model=cheep_model, file_env=file_env, code_env=code_env), self.client, cache_path)
         self.exp_analyser = AgentModule(get_exp_analyser_agent(model=cheep_model, file_env=file_env, code_env=code_env), self.client, cache_path)
     async def forward(self, instance_path: str, task_level: str, local_root: str, workplace_name: str, max_iter_times: int, category: str, ideas: str, references: str, *args, **kwargs):
@@ -473,6 +481,15 @@ Note that you should fully utilize the existing code in the directory `/{workpla
 #         print(refine_res)
         
 def main(args, ideas=None, references=None):
+    tracker = get_active_tracker()
+    if tracker is not None:
+        return _run_flow(args, ideas, references, tracker=tracker)
+    tracker = TokenBudgetTracker.from_env(budget_env_with_overrides(args))
+    with track_usage_run(tracker):
+        return _run_flow(args, ideas, references, tracker=tracker)
+
+
+def _run_flow(args, ideas, references, *, tracker):
     """
     MAX_ATTEMPTS
 
@@ -519,9 +536,13 @@ def main(args, ideas=None, references=None):
     code_env.init_container()
     try:
         setup_dataset(args.category, code_env.local_workplace)
-        web_env = BrowserEnv(browsergym_eval_env = None, local_root=env_config.local_root, workplace_name=env_config.workplace_name)
         file_env = RequestsMarkdownBrowser(viewport_size=1024 * 4, local_root=env_config.local_root, workplace_name=env_config.workplace_name, downloads_folder=os.path.join(env_config.local_root, env_config.workplace_name, "downloads"))
-        flow = InnoFlow(cache_path="cache_" + instance_id + "_" + model_path, log_path="log_" + instance_id, code_env=code_env, web_env=web_env, file_env=file_env, model=args.model)
+        cache_prefix = getattr(args, "cache_path", None) or "cache"
+        flow = InnoFlow(
+            cache_path=f"{cache_prefix}_{instance_id}_{model_path}",
+            log_path=getattr(args, "log_path", None) or f"log_{instance_id}",
+            code_env=code_env, file_env=file_env, model=args.model, usage_tracker=tracker,
+        )
         asyncio.run(flow(instance_path=args.instance_path, task_level=args.task_level, local_root=local_root, workplace_name=args.workplace_name, max_iter_times=args.max_iter_times, category=args.category, ideas = ideas, references = references))
     finally:
         if isinstance(code_env, LocalSandbox):

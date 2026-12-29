@@ -13,6 +13,8 @@ import uuid
 import os
 from litellm import completion
 from research_agent.llm_config import DEFAULT_COMPLETION_MODEL, build_completion_kwargs
+from research_agent.token_budget import BudgetExceededError, get_active_tracker
+
 def with_env(env: RequestsMarkdownBrowser):
     """将env注入到工具函数中的装饰器"""
     def decorator(func):
@@ -128,6 +130,21 @@ def find_next(env: RequestsMarkdownBrowser):
     except Exception as e:
         return f"Error in `find_next`: {e}" 
 
+
+def _complete_file_question(model, messages):
+    params = build_completion_kwargs(model, extra_kwargs={"messages": messages})
+    tracker = get_active_tracker()
+    if tracker is not None:
+        tracker.check_budget()
+    response = completion(**params)
+    if tracker is not None:
+        tracker.record_response(
+            response, model=params["model"], source="file_surfer", messages=messages,
+            api_base=params.get("api_base"),
+        )
+    return response
+
+
 def _encode_image(image_path: str, env: RequestsMarkdownBrowser):
     """
     Encode an image to base64.
@@ -184,12 +201,14 @@ def visualizer(env: RequestsMarkdownBrowser, image_path: str, question: Optional
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{base64_image}"}}
         ]}]
         model = os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
-        res = completion(**build_completion_kwargs(model, extra_kwargs={"messages": msg}))
+        res = _complete_file_question(model, msg)
         ret_str = res.choices[0].message.content
         return Result(
             value=ret_str,
             # image=base64_image
         )
+    except BudgetExceededError:
+        raise
     except Exception as e:
         return Result(
             value=f"Error in `visualizer`: {e}",
@@ -226,9 +245,11 @@ Please answer my question based on the content.
             {"type": "text", "text": wrap_ques}
         ]}]
         model = os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
-        res = completion(**build_completion_kwargs(model, extra_kwargs={"messages": msg}))
+        res = _complete_file_question(model, msg)
         answer = res.choices[0].message.content
         return answer
+    except BudgetExceededError:
+        raise
     except FileNotFoundError as e:
         return f"Before ask a question on the whole page, you must use `open_local_file` to open a file first."
     except Exception as e:

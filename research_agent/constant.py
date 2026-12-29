@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 import global_state
+from research_agent.harness import resolve_harness_name
 from research_agent.inno.environment.local_sandbox import resolve_execution_mode
 from research_agent.inno.tcp_server import DEFAULT_TIMEOUT, command_timeout
 from research_agent.llm_config import (
@@ -9,6 +10,8 @@ from research_agent.llm_config import (
     resolve_cheep_model,
     resolve_provider_config,
 )
+
+from research_agent.token_budget import BudgetConfig
 
 load_dotenv()  # 加载.env文件
 # utils: 
@@ -34,6 +37,7 @@ def str_to_bool(value):
 DOCKER_WORKPLACE_NAME = os.getenv('DOCKER_WORKPLACE_NAME', 'workplace_meta')
 GITHUB_AI_TOKEN = os.getenv('GITHUB_AI_TOKEN', None)
 SEARCH_PROVIDER = os.getenv("SEARCH_PROVIDER", "auto")
+AGENT_HARNESS = resolve_harness_name()
 AI_USER = os.getenv('AI_USER', "ai-sin")
 LOCAL_ROOT = os.getenv('LOCAL_ROOT', os.getcwd())
 
@@ -49,6 +53,13 @@ PLATFORM = os.getenv("PLATFORM", "linux/amd64")
 EXECUTION_MODE = resolve_execution_mode()
 LOCAL_PYTHON = os.getenv("LOCAL_PYTHON", "")
 COMMAND_TIMEOUT = command_timeout(os.getenv("COMMAND_TIMEOUT", str(DEFAULT_TIMEOUT)))
+
+_budget_config = BudgetConfig.from_env()
+MAX_TOKENS_BUDGET = _budget_config.max_tokens
+MAX_COST_USD = _budget_config.max_cost_usd
+BUDGET_WARN_RATIO = _budget_config.warn_ratio
+TOKEN_USAGE_LOG = _budget_config.log_each_call
+TOKEN_USAGE_REPORT_PATH = _budget_config.report_path
 
 COMPLETION_MODEL = os.getenv('COMPLETION_MODEL') or DEFAULT_COMPLETION_MODEL
 EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL') or DEFAULT_EMBEDDING_MODEL
