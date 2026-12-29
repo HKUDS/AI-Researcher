@@ -452,12 +452,38 @@ class TokenBudgetTracker:
             datetime.now(UTC).isoformat(), model, source, prompt, completion, total, cached,
             cost, estimated, cost_estimated,
         )
+        return self._record(record, log_call=log_call, log_warning=log_warning)
+
+    def record_usage(
+        self, *, model: str, source: str, prompt_tokens: int, completion_tokens: int,
+        total_tokens: int, cached_prompt_tokens: int = 0, cost_usd: float | None = None,
+    ) -> UsageRecord:
+        """Record normalized usage without requiring a provider response."""
+        cost = _numeric_cost(cost_usd)
+        cost_estimated = False
+        if cost is None:
+            cost, cost_estimated = estimate_cost_usd(
+                model, prompt_tokens, completion_tokens,
+                cached_prompt_tokens=cached_prompt_tokens, env=self._env,
+            )
+        return self._record(UsageRecord(
+            datetime.now(UTC).isoformat(), model, source, prompt_tokens, completion_tokens,
+            total_tokens, cached_prompt_tokens, cost, False, cost_estimated,
+        ))
+
+    def _record(
+        self,
+        record: UsageRecord,
+        *,
+        log_call: Callable[[str], None] | None = None,
+        log_warning: Callable[[str], None] | None = None,
+    ) -> UsageRecord:
         warnings = []
         with self._lock:
             self._records.append(record)
             self._totals.add(record)
-            self._by_model.setdefault(model, _Totals()).add(record)
-            self._by_source.setdefault(source, _Totals()).add(record)
+            self._by_model.setdefault(record.model, _Totals()).add(record)
+            self._by_source.setdefault(record.source, _Totals()).add(record)
             for limit_type, limit, current in self._limits():
                 if limit_type not in self._warned and current / limit >= self.config.warn_ratio:
                     self._warned.add(limit_type)
