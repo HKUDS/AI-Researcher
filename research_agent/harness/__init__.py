@@ -1,6 +1,11 @@
 """Public API for pluggable research agent harnesses."""
 
 from .builtin import BuiltinHarness
+from .claude_code import ClaudeCodeHarness
+from .cli_base import CliHarnessAdapter, CliStreamState
+from .codex_cli import CodexCliHarness
+from .open_harness import OpenHarnessAdapter
+from .pi_agent import PiAgentHarness
 from .protocol import (
     AUTO_HARNESS,
     DEFAULT_HARNESS,
@@ -40,6 +45,10 @@ __all__ = [
     "HARNESS_BINARIES",
     "KNOWN_HARNESSES",
     "BuiltinHarness",
+    "ClaudeCodeHarness",
+    "CliHarnessAdapter",
+    "CliStreamState",
+    "CodexCliHarness",
     "HarnessAdapter",
     "HarnessCapabilities",
     "HarnessConfig",
@@ -52,6 +61,8 @@ __all__ = [
     "HarnessTask",
     "HarnessUnavailableError",
     "HarnessUsage",
+    "OpenHarnessAdapter",
+    "PiAgentHarness",
     "create_harness",
     "detect_external_harness_binaries",
     "get_default_registry",

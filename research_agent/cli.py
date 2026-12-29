@@ -445,10 +445,11 @@ def _run(args: argparse.Namespace) -> int:
     env, credentials, plan = _workflow_plan(args)
     try:
         harness = HarnessConfig.from_env(env)
+        effective_harness = resolve_research_harness(harness.harness, env)
         if args.dry_run:
             plan.update(
                 harness=harness.harness,
-                effective_harness=resolve_research_harness(harness.harness, env),
+                effective_harness=effective_harness,
             )
     except (ValueError, HarnessUnavailableError) as error:
         raise CLIError(_redact(str(error), credentials)) from None
