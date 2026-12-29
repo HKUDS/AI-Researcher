@@ -15,6 +15,7 @@ from research_agent.token_budget import (
     get_active_tracker,
 )
 
+from .prompts import compose_system_prompt
 from .protocol import (
     DEFAULT_HARNESS,
     HarnessAdapter,
@@ -51,18 +52,7 @@ class BuiltinHarness(HarnessAdapter):
         return True, "Built-in research runtime ready"
 
     def compose_system_prompt(self, task: HarnessTask) -> str | None:
-        parts = [task.system_prompt.strip()] if task.system_prompt else []
-        for path in self.config.skill_paths:
-            path = path.expanduser()
-            if path.is_dir():
-                path = path / "SKILL.md"
-            if path.suffix.lower() not in {".md", ".markdown"}:
-                continue
-            try:
-                parts.append(path.read_text(encoding="utf-8").strip())
-            except (OSError, UnicodeError):
-                continue
-        return "\n\n".join(filter(None, parts)) or None
+        return compose_system_prompt(task.system_prompt, self.config.skill_paths)
 
     def _completion_result(
         self, response: Any, usage: HarnessUsage | None

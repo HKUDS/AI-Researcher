@@ -10,6 +10,10 @@ from typing import Any
 from research_agent.diagnostics import credential_pattern, redact
 
 from .builtin import BuiltinHarness
+from .claude_code import ClaudeCodeHarness
+from .codex_cli import CodexCliHarness
+from .open_harness import OpenHarnessAdapter
+from .pi_agent import PiAgentHarness
 from .protocol import (
     AUTO_HARNESS,
     DEFAULT_HARNESS,
@@ -39,6 +43,20 @@ def _configured_name(name: str | None, env: Mapping[str, str]) -> str:
 
 def _selection_order(name: str) -> tuple[str, ...]:
     return _AUTO_ORDER if name == AUTO_HARNESS else (name,)
+
+
+def _adapter_config(
+    config: HarnessConfig, selection: str, candidate: str
+) -> HarnessConfig:
+    binary = config.binary
+    if binary and selection != candidate:
+        # Auto can associate a binary override with a known CLI by its basename.
+        basename = Path(binary).name.lower().removesuffix(".exe")
+        if selection != AUTO_HARNESS or basename not in HARNESS_BINARIES.get(
+            candidate, ()
+        ):
+            binary = None
+    return replace(config, harness=candidate, binary=binary)
 
 
 def detect_external_harness_binaries(
@@ -125,11 +143,12 @@ class HarnessRegistry:
     def list_harnesses(
         self, env: Mapping[str, str] | None = None
     ) -> list[dict[str, Any]]:
-        config = HarnessConfig._from_env(
-            os.environ if env is None else env, DEFAULT_HARNESS
-        )
+        settings = os.environ if env is None else env
+        name = _configured_name(None, settings)
+        selection = self._aliases.get(name, HARNESS_ALIASES.get(name, name))
+        config = HarnessConfig._from_env(settings, selection)
         return [
-            factory(replace(config, harness=name)).healthcheck(env)
+            factory(_adapter_config(config, selection, name)).healthcheck(env)
             for name, factory in self._factories.items()
         ]
 
@@ -153,7 +172,7 @@ class HarnessRegistry:
             factory = self._factories.get(candidate)
             if factory is None:
                 continue
-            adapter = factory(replace(config, harness=candidate))
+            adapter = factory(_adapter_config(config, selection, candidate))
             available, detail = adapter.is_available(env)
             if available:
                 return adapter
@@ -175,6 +194,10 @@ class HarnessRegistry:
 
 DEFAULT_REGISTRY = HarnessRegistry()
 DEFAULT_REGISTRY.register(DEFAULT_HARNESS, BuiltinHarness)
+DEFAULT_REGISTRY.register(ClaudeCodeHarness.name, ClaudeCodeHarness)
+DEFAULT_REGISTRY.register(CodexCliHarness.name, CodexCliHarness)
+DEFAULT_REGISTRY.register(PiAgentHarness.name, PiAgentHarness)
+DEFAULT_REGISTRY.register(OpenHarnessAdapter.name, OpenHarnessAdapter)
 
 
 def get_default_registry() -> HarnessRegistry:

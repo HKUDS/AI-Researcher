@@ -466,9 +466,9 @@ def test_summary_redacts_environment_and_distinguishes_binaries_from_adapters(
     )
     assert summary == {
         "configured_harness": "auto",
-        "effective_harness": "builtin",
-        "registered_harnesses": ["builtin"],
-        "available_harnesses": ["builtin"],
+        "effective_harness": "codex",
+        "registered_harnesses": ["builtin", "claude-code", "codex", "pi", "openharness"],
+        "available_harnesses": ["builtin", "codex"],
         "detected_binaries": detect_external_harness_binaries({}),
         "model_override": "[redacted]",
         "timeout_seconds": 4.5,
@@ -524,7 +524,10 @@ def test_cli_doctor_and_harness_list(cli_environment, monkeypatch, capsys):
     assert report["model_override"] == "[redacted]"
     assert research_cli.cli(["harness", "list", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
-    assert report["registered_harnesses"] == [BuiltinHarness().healthcheck({})]
+    assert [adapter["name"] for adapter in report["registered_harnesses"]] == [
+        "builtin", "claude-code", "codex", "pi", "openharness"
+    ]
+    assert report["registered_harnesses"][0] == BuiltinHarness().healthcheck({})
     assert report["detected_binaries"]["codex"] == {"installed": False, "binary": None}
 
 
@@ -555,7 +558,7 @@ def test_cli_run_harness_override_and_environment_restoration(
     assert "Unknown agent harness" in capsys.readouterr().err
 
 
-def test_workflow_dispatch_uses_auto_builtin_and_rejects_unregistered_harness(
+def test_workflow_dispatch_uses_auto_builtin_and_rejects_unavailable_harness(
     cli_environment, monkeypatch, tmp_path
 ):
     import main_ai_researcher as launcher
@@ -575,17 +578,20 @@ def test_workflow_dispatch_uses_auto_builtin_and_rejects_unregistered_harness(
     assert run_plan.call_args.args[0].harness == "builtin"
     monkeypatch.setenv("AGENT_HARNESS", "codex")
     with pytest.raises(
-        HarnessUnavailableError, match="No adapter.*codex.*AGENT_HARNESS=builtin"
+        HarnessUnavailableError, match="codex.*unavailable.*Install Codex CLI"
     ):
         launcher.main_ai_researcher("Study", "References", DETAILED_IDEA_MODE)
     run_plan.assert_called_once()
 
 
-def test_registered_external_adapter_is_available_through_api(cli_environment, capsys):
-    register_harness("codex", StubHarness)
-    try:
-        assert create_harness("codex", env={}).name == "codex"
-        assert research_cli.cli(["run", "--harness", "codex", "--dry-run"]) == 2
-        assert "available through the adapter API" in capsys.readouterr().err
-    finally:
-        get_default_registry().unregister("codex")
+def test_registered_external_adapter_is_available_through_api(
+    cli_environment, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        harness_registry.shutil,
+        "which",
+        lambda name, *, path=None: "/fixture/bin/codex" if name == "codex" else None,
+    )
+    assert create_harness("codex", env={}).name == "codex"
+    assert research_cli.cli(["run", "--harness", "codex", "--dry-run"]) == 2
+    assert "available through the adapter API" in capsys.readouterr().err
