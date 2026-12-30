@@ -66,6 +66,15 @@ class CLIError(ValueError):
     """An actionable input or configuration error safe for display."""
 
 
+class _CredentialSafeParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        try:
+            _, credentials = _read_environment()
+        except CLIError:
+            credentials = _credential_pattern(os.environ)
+        super().error(_redact(message, credentials))
+
+
 def package_version() -> str:
     try:
         return metadata.version("ai-researcher")
@@ -80,7 +89,7 @@ def package_version() -> str:
 
 
 def command_parser(prog: str, description: str) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=prog, description=description)
+    parser = _CredentialSafeParser(prog=prog, description=description)
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {package_version()}"
     )
@@ -245,6 +254,20 @@ def _harness_check(env: Mapping[str, str]) -> dict:
     return result
 
 
+def _budget_check(env: Mapping[str, str]) -> dict:
+    try:
+        from research_agent.token_budget import summarize_budget_config
+
+        return {"status": "ok", **summarize_budget_config(env)}
+    except ImportError:
+        return {
+            "status": "error",
+            "message": "Could not load the budget configuration. Check the Python version.",
+        }
+    except ValueError as error:
+        return {"status": "error", "message": str(error)}
+
+
 def _list_harnesses(args: argparse.Namespace) -> int:
     env, credentials = _read_environment()
     try:
@@ -275,24 +298,12 @@ def _doctor(args: argparse.Namespace) -> int:
         credentials = _credential_pattern(env)
         runtime.update(status="error", message=str(error))
 
-    try:
-        from research_agent.token_budget import summarize_budget_config
-
-        budget = {"status": "ok", **summarize_budget_config(env)}
-    except ImportError:
-        budget = {
-            "status": "error",
-            "message": "Could not load the budget configuration. Check the Python version.",
-        }
-    except ValueError as error:
-        budget = {"status": "error", "message": str(error)}
-
     report = {
         "runtime": runtime,
         "llm": _llm_check(env),
         "search": _search_config(env),
         "sandbox": _sandbox_check(env, check_docker=args.check_docker),
-        "budget": budget,
+        "budget": _budget_check(env),
         "harness": _harness_check(env),
         "extras": {package: _installed(package) for package in EXTRAS},
         "tools": _tools(TOOLS),
@@ -603,6 +614,115 @@ def _ui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _mcp(args: argparse.Namespace) -> int:
+    from research_agent.mcp import (
+        ScientificMcpServer,
+        build_mcp_server_config,
+        create_scientific_tools,
+        format_mcp_config,
+    )
+
+    env, credentials = _read_environment()
+    try:
+        match args.mcp_command:
+            case "serve":
+                return ScientificMcpServer(
+                    workspace=args.workspace,
+                    allow_exec=args.allow_exec,
+                    extra_skill_dirs=args.skills_dir,
+                    env=env,
+                    credentials=credentials,
+                ).serve_stdio()
+            case "tools":
+                registry = create_scientific_tools(
+                    workspace=args.workspace, allow_exec=args.allow_exec, env=env
+                )
+                tools = _redact(registry.list_tools(), credentials)
+                if args.json:
+                    print(json.dumps(tools, indent=2))
+                else:
+                    for tool in tools:
+                        print(f"{tool['name']}  {tool['description']}")
+            case "config":
+                config = build_mcp_server_config(
+                    workspace=args.workspace,
+                    allow_exec=args.allow_exec,
+                    server_name=args.server_name,
+                )
+                config = {
+                    _redact(name, credentials): _redact(server, credentials)
+                    for name, server in config.items()
+                }
+                print(format_mcp_config(config, fmt=args.format))
+    except (OSError, ValueError, RuntimeError) as error:
+        raise CLIError(_redact(str(error), credentials)) from None
+    return 0
+
+
+def _skills(args: argparse.Namespace) -> int:
+    from research_agent.skills import STAGES, discover_skills, load_skill_content
+
+    _, credentials = _read_environment()
+    try:
+        if args.skills_command == "show":
+            text = load_skill_content(
+                args.name, include_frontmatter=args.raw, extra_dirs=args.skills_dir
+            )
+            end = "" if args.raw or text.endswith("\n") else "\n"
+            print(_redact(text, credentials), end=end)
+            return 0
+        if args.stage is not None and args.stage not in STAGES:
+            raise ValueError(f"Choose a skill stage from {', '.join(STAGES)}.")
+        skills = _redact(
+            [
+                skill.to_dict()
+                for skill in discover_skills(args.skills_dir)
+                if args.stage is None or args.stage == skill.stage
+            ],
+            credentials,
+        )
+    except (OSError, ValueError, RuntimeError) as error:
+        raise CLIError(_redact(str(error), credentials)) from None
+    if args.json:
+        print(json.dumps(skills, indent=2))
+    else:
+        for skill in skills:
+            print(f"{skill['name']}  [{skill['stage']}]  {skill['description']}")
+    return 0
+
+
+def _add_mcp_commands(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="mcp_command", required=True)
+    serve = commands.add_parser("serve", help="Serve MCP requests over stdio.")
+    serve.add_argument("--skills-dir", type=Path, action="append", default=[])
+    tools = commands.add_parser("tools", help="List MCP tools.")
+    tools.add_argument("--json", action="store_true")
+    config = commands.add_parser("config", help="Print a client configuration.")
+    config.add_argument("--server-name", default="ai-researcher")
+    config.add_argument("--format", choices=("json", "claude", "codex"), default="json")
+    for command in (serve, tools, config):
+        command.add_argument(
+            "--workspace", type=Path, help="Workspace directory (default: current directory)."
+        )
+        command.add_argument(
+            "--allow-exec", action="store_true", help="Enable trusted host shell commands."
+        )
+        command.set_defaults(handler=_mcp)
+
+
+def _add_skills_commands(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="skills_command", required=True)
+    listing = commands.add_parser("list", help="List scientific skills.")
+    listing.add_argument("--stage", help="Filter by research stage.")
+    listing.add_argument("--json", action="store_true")
+    show = commands.add_parser("show", help="Print a skill's instructions.")
+    show.add_argument("name")
+    show.add_argument("--raw", action="store_true", help="Include the frontmatter.")
+    for command in (listing, show):
+        command.add_argument("--skills-dir", type=Path, action="append", default=[])
+        command.set_defaults(handler=_skills)
+
+
 def cli(argv: Sequence[str] | None = None) -> int:
     parser = command_parser(
         "ai-researcher", "Run and diagnose AI-Researcher workflows."
@@ -628,6 +748,13 @@ def cli(argv: Sequence[str] | None = None) -> int:
     listing = harness_commands.add_parser("list", help="List adapters and detected binaries.")
     listing.add_argument("--json", action="store_true", help="Print the list as JSON.")
     listing.set_defaults(handler=_list_harnesses)
+
+    _add_mcp_commands(
+        commands.add_parser("mcp", help="Serve and configure scientific MCP tools.")
+    )
+    _add_skills_commands(
+        commands.add_parser("skills", help="Browse scientific workflow skills.")
+    )
 
     _add_run_arguments(commands.add_parser("run", help="Run the research workflow."))
     add_paper_arguments(

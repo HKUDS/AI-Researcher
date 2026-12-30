@@ -65,6 +65,7 @@ class LocalSandboxConfig:
     test_pull_name: str = "main"
     task_name: Optional[str] = None
     git_clone: bool = False
+    inherit_stdin: bool = True
 
 
 class CommandResult(TypedDict):
@@ -151,6 +152,7 @@ class LocalSandbox:
         self._setup_package = config.setup_package
         self._extra_env = config.extra_env.copy()
         self._command_timeout = config.command_timeout
+        self._inherit_stdin = config.inherit_stdin
         self._initialized = False
         self._active: set[subprocess.Popen[bytes]] = set()
         self._lock = threading.Lock()
@@ -303,6 +305,7 @@ class LocalSandbox:
                     [self.shell, shell_flag, self.rewrite_command(command)],
                     cwd=self.local_workplace,
                     env=environment,
+                    stdin=None if self._inherit_stdin else subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     bufsize=0,

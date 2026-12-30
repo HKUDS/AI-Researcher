@@ -309,6 +309,7 @@ def search(
     *,
     max_results: int = DEFAULT_MAX_RESULTS,
     timeout: float = DEFAULT_TIMEOUT,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[list[SearchResult], str | None, dict[str, str]]:
     """Return results, the successful provider, and brief diagnostics for earlier attempts."""
     if max_results < 1:
@@ -317,9 +318,9 @@ def search(
         return [], None, {}
 
     errors = {}
-    for name in resolve_search_providers(providers):
+    for name in resolve_search_providers(providers, env=env):
         provider = _PROVIDERS[name]
-        api_key = provider.api_key()
+        api_key = provider.api_key(env)
         if provider.requires_key and not api_key:
             errors[name] = f"Set {provider.key_env} to use this provider."
             continue
