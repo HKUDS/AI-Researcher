@@ -1,5 +1,6 @@
 """Redact environment credentials from diagnostic reports."""
 
+import json
 import re
 from collections.abc import Mapping
 from urllib.parse import quote
@@ -17,7 +18,12 @@ def credential_pattern(*layers: Mapping[str, str]) -> re.Pattern | None:
         if value
         and _CREDENTIAL_NAME.search(name)
         and name not in {"TOKEN_USAGE_LOG", "TOKEN_USAGE_REPORT_PATH"}
-        for variant in (value, quote(value, safe=""))
+        for variant in (
+            value,
+            quote(value, safe=""),
+            repr(value)[1:-1],
+            json.dumps(value, ensure_ascii=False)[1:-1],
+        )
     }
     if not secrets:
         return None
@@ -26,13 +32,16 @@ def credential_pattern(*layers: Mapping[str, str]) -> re.Pattern | None:
     )
 
 
-def redact(value, pattern: re.Pattern | None):
+def redact(value, pattern: re.Pattern | None, *, keys: bool = False):
     if pattern is None:
         return value
     if isinstance(value, str):
         return pattern.sub("[redacted]", value)
     if isinstance(value, list):
-        return [redact(item, pattern) for item in value]
+        return [redact(item, pattern, keys=keys) for item in value]
     if isinstance(value, dict):
-        return {key: redact(item, pattern) for key, item in value.items()}
+        return {
+            (redact(key, pattern) if keys else key): redact(item, pattern, keys=keys)
+            for key, item in value.items()
+        }
     return value
