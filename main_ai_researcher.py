@@ -4,11 +4,18 @@ import logging
 import os
 from contextlib import closing, contextmanager
 from pathlib import Path
+from tempfile import mkdtemp
 
 from dotenv import dotenv_values
 
 import global_state
-from research_agent.harness import DEFAULT_HARNESS, resolve_harness_name
+from research_agent.harness import (
+    DEFAULT_HARNESS,
+    OrchestrationRequest,
+    pipeline_stages,
+    resolve_harness_name,
+    run_harness_workflow,
+)
 from research_agent.inno.environment.local_sandbox import (
     VALID_EXECUTION_MODES,
     resolve_execution_mode,
@@ -27,6 +34,7 @@ from research_agent.workflow_config import (
     DETAILED_IDEA_MODE,
     PAPER_MODE,
     REFERENCE_IDEA_MODE,
+    harness_workflow_options,
     resolve_research_harness,
     validate_selection,
 )
@@ -162,8 +170,8 @@ def _run_mode(input, reference, mode, log_path):
     match mode:
         case mode if mode in (DETAILED_IDEA_MODE, REFERENCE_IDEA_MODE):
             args = get_args_research([])
-            args.harness = resolve_harness_name()
-            args.harness = resolve_research_harness(args.harness)
+            requested_harness = resolve_harness_name()
+            args.harness = resolve_research_harness(requested_harness)
             args.category = os.getenv("CATEGORY") or DEFAULT_CATEGORY
             instance_id = os.getenv("INSTANCE_ID") or DEFAULT_INSTANCE_ID
             validate_selection(args.category, instance_id)
@@ -175,6 +183,11 @@ def _run_mode(input, reference, mode, log_path):
                 / f"{instance_id}.json"
             )
             args.task_level = os.getenv("TASK_LEVEL") or args.task_level
+            if args.harness != DEFAULT_HARNESS:
+                return _run_external(
+                    args, instance_id, input, reference, mode, log_path, requested_harness
+                )
+
             args.container_name = os.getenv("CONTAINER_NAME") or args.container_name
             args.workplace_name = os.getenv("WORKPLACE_NAME") or args.workplace_name
             args.execution_mode = resolve_execution_mode()
@@ -204,3 +217,40 @@ def _run_mode(input, reference, mode, log_path):
                 )
         case _:
             raise ValueError(f"Unsupported research mode {mode!r}.")
+
+
+def _run_external(args, instance_id, idea, references, mode, log_path, harness):
+    options = harness_workflow_options(os.environ)
+    pipeline_stages(mode, options["stages"])
+    execution_mode = resolve_execution_mode(os.getenv("EXECUTION_MODE", "").strip() or "local")
+    workplace_name = os.getenv("WORKPLACE_NAME") or args.workplace_name
+    try:
+        validate_selection(workplace_name)
+    except ValueError:
+        raise ValueError("WORKPLACE_NAME must be a simple name without path separators.") from None
+    root = PROJECT_DIR / "research_agent" / "workplace_paper"
+    parent = (root / "harness" / args.category / instance_id / workplace_name).resolve()
+    if not parent.is_relative_to(root):
+        raise ValueError("The harness workspace must be inside research_agent/workplace_paper.")
+    parent.mkdir(parents=True, exist_ok=True)
+    workplace = Path(mkdtemp(prefix="run-", dir=parent))
+    request = OrchestrationRequest(
+        mode=mode,
+        category=args.category,
+        instance_id=instance_id,
+        instance_path=Path(args.instance_path),
+        workplace_root=workplace,
+        task_level=args.task_level,
+        idea=idea,
+        references=references,
+        harness=harness,
+        execution_mode=execution_mode,
+        log_path=Path(log_path) if log_path is not None else None,
+        **options,
+    )
+    result = run_harness_workflow(request)
+    if not result.ok:
+        stage = result.metadata["failed_stage"]
+        detail = result.metadata["error"]
+        raise RuntimeError(f"{result.harness} failed during the {stage} stage: {detail}")
+    return result.final_output

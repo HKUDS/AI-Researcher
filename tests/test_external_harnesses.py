@@ -714,7 +714,7 @@ def test_binary_overrides_are_scoped_and_relative_paths_survive_cwd(
     assert create_harness(env=auto).name == "codex"
 
 
-def test_cli_lists_registered_adapters_and_guards_workflow(
+def test_cli_lists_registered_adapters_and_validates_workflow(
     fake_cli, tmp_path, monkeypatch, capsys
 ):
     fake_cli("codex", "raise AssertionError('The CLI must not run during diagnostics')")
@@ -747,7 +747,11 @@ def test_cli_lists_registered_adapters_and_guards_workflow(
         and quote(secret, safe="") not in listing + doctor
     )
 
-    assert cli.cli(["run", "--harness", "codex"]) == 2
-    assert "available through the adapter API" in capsys.readouterr().err
+    instance = tmp_path / "benchmark" / "final" / "vq" / "one_layer_vq.json"
+    instance.parent.mkdir(parents=True)
+    instance.write_text('{"task1": "Study", "source_papers": ["Reference"]}', encoding="utf-8")
+    assert cli.cli(["run", "--dry-run", "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["harness"] == "auto" and plan["effective_harness"] == "codex"
     assert cli.cli(["run", "--harness", "pi"]) == 2
     assert "Install Pi Coding Agent" in capsys.readouterr().err

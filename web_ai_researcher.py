@@ -165,6 +165,10 @@ def is_api_related(key):
             "HARNESS_MODEL",
             "HARNESS_TIMEOUT",
             "HARNESS_MAX_TURNS",
+            "HARNESS_STAGES",
+            "HARNESS_ATTACH_MCP",
+            "HARNESS_MCP_ALLOW_EXEC",
+            "HARNESS_SKILLS_DIR",
             "LOCAL_PYTHON",
             "CATEGORY",
             "INSTANCE_ID",
@@ -533,7 +537,7 @@ def process_with_live_logs(question, reference, module_name):
     yield update("Processing...", "running")
     while True:
         try:
-            _, usage, status = results.get(timeout=1)
+            answer, usage, status = results.get(timeout=1)
         except queue.Empty:
             if not worker.is_alive() and results.empty():
                 yield update(
@@ -556,6 +560,8 @@ def process_with_live_logs(question, reference, module_name):
             messages, offset, path=path, mode=mode, final=True
         )
         indicator = "error" if status.startswith("❌") else "success"
+        if indicator == "success" and mode != PAPER_MODE and isinstance(answer, str) and answer:
+            messages.append({"role": "assistant", "content": answer})
         yield update(f"{status} | {usage}" if usage else status, indicator)
         return
 

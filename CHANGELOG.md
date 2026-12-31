@@ -11,6 +11,7 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 - Registered Claude Code, Codex CLI, Pi Coding Agent, and OpenHarness adapters with streamed events, token budget tracking, session resumption, and task timeouts.
 - Added a scientific MCP server over stdio with search, benchmark inspection, workspace file access, runtime diagnostics, and opt-in host command execution. Use `ai-researcher mcp config` to generate client configuration.
 - Bundled five scientific workflow skills for literature surveys, ideation, experiment design, implementation, and paper writing. Browse them through `ai-researcher skills` or use them as MCP resources, prompts, or harness skills.
+- Added staged research workflows for external harnesses with stage-specific skills, optional scientific MCP tools, session resumption, and per-run research summaries and manifests. Use `ai-researcher run --stages` to select a subset and `--dry-run` to inspect the plan.
 
 ## [0.3.0] - 2026-12-27
 

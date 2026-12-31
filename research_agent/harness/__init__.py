@@ -5,6 +5,16 @@ from .claude_code import ClaudeCodeHarness
 from .cli_base import CliHarnessAdapter, CliStreamState
 from .codex_cli import CodexCliHarness
 from .open_harness import OpenHarnessAdapter
+from .orchestrator import (
+    OrchestrationRequest,
+    OrchestrationResult,
+    ResearchHarnessOrchestrator,
+    StageOutcome,
+    StageSpec,
+    parse_stage_selection,
+    pipeline_stages,
+    run_harness_workflow,
+)
 from .pi_agent import PiAgentHarness
 from .protocol import (
     AUTO_HARNESS,
@@ -62,13 +72,21 @@ __all__ = [
     "HarnessUnavailableError",
     "HarnessUsage",
     "OpenHarnessAdapter",
+    "OrchestrationRequest",
+    "OrchestrationResult",
     "PiAgentHarness",
+    "ResearchHarnessOrchestrator",
+    "StageOutcome",
+    "StageSpec",
     "create_harness",
     "detect_external_harness_binaries",
     "get_default_registry",
     "list_harnesses",
     "normalize_harness_name",
+    "parse_stage_selection",
+    "pipeline_stages",
     "register_harness",
     "resolve_harness_name",
+    "run_harness_workflow",
     "summarize_harness_config",
 ]
