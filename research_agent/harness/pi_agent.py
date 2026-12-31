@@ -1,5 +1,6 @@
 """Adapter for Pi Coding Agent's JSON mode."""
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ class PiAgentHarness(CliHarnessAdapter):
     description = "Pi Coding Agent CLI"
     binary_candidates = HARNESS_BINARIES[name]
     install_hint = "Install Pi Coding Agent (`npm i -g @mariozechner/pi-coding-agent`) and ensure 'pi' is on PATH."
+    capabilities = replace(CliHarnessAdapter.capabilities, supports_mcp=False)
 
     def build_command(
         self,

@@ -15,10 +15,13 @@ from pathlib import Path
 from research_agent.diagnostics import credential_pattern as _credential_pattern
 from research_agent.diagnostics import redact as _redact
 from research_agent.harness import (
+    DEFAULT_HARNESS,
     HarnessConfig,
     HarnessUnavailableError,
+    create_harness,
     detect_external_harness_binaries,
     list_harnesses,
+    pipeline_stages,
     summarize_harness_config,
 )
 from research_agent.workflow_config import (
@@ -27,7 +30,7 @@ from research_agent.workflow_config import (
     DETAILED_IDEA_MODE,
     PAPER_MODE,
     REFERENCE_IDEA_MODE,
-    resolve_research_harness,
+    harness_workflow_options,
     validate_selection,
 )
 
@@ -44,6 +47,10 @@ RUN_MODES = {
 }
 WORKFLOW_SETTINGS = {
     "harness": "AGENT_HARNESS",
+    "stages": "HARNESS_STAGES",
+    "skills_dir": "HARNESS_SKILLS_DIR",
+    "allow_mcp_exec": "HARNESS_MCP_ALLOW_EXEC",
+    "no_mcp": "HARNESS_ATTACH_MCP",
     "category": "CATEGORY",
     "instance_id": "INSTANCE_ID",
     "model": "COMPLETION_MODEL",
@@ -371,6 +378,16 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
 
     _add_workflow_arguments(parser)
     parser.add_argument("--harness", help="Set AGENT_HARNESS for this run (builtin by default).")
+    parser.add_argument("--stages", help="Comma-separated workflow stages for an external harness.")
+    parser.add_argument("--skills-dir", help="Add a directory of workflow SKILL.md files.")
+    parser.add_argument(
+        "--allow-mcp-exec", action="store_true", default=None,
+        help="Enable host command execution through the scientific MCP server.",
+    )
+    parser.add_argument(
+        "--no-mcp", action="store_true", default=None,
+        help="Disable automatic scientific MCP server attachment.",
+    )
     parser.add_argument(
         "--mode",
         choices=RUN_MODES,
@@ -404,13 +421,12 @@ def _workflow_plan(
     from research_agent.token_budget import summarize_budget_config
 
     env, credentials = _read_environment()
-    env.update(
-        {
-            setting: str(value)
-            for option, setting in WORKFLOW_SETTINGS.items()
-            if (value := getattr(args, option, None)) is not None
-        }
-    )
+    for option, setting in WORKFLOW_SETTINGS.items():
+        value = getattr(args, option, None)
+        if value is not None:
+            if isinstance(value, bool):
+                value = str(not value if option == "no_mcp" else value).lower()
+            env[setting] = str(value)
     category = env.get("CATEGORY") or DEFAULT_CATEGORY
     instance_id = env.get("INSTANCE_ID") or DEFAULT_INSTANCE_ID
     try:
@@ -452,27 +468,45 @@ def _read_input(value: str | None, path: Path | None, label: str) -> str | None:
 
 def _run(args: argparse.Namespace) -> int:
     from research_agent.inno.environment.local_sandbox import resolve_execution_mode
+    from research_agent.skills import discover_skills
 
     env, credentials, plan = _workflow_plan(args)
+    mode = RUN_MODES[args.mode]
     try:
+        options = harness_workflow_options(env)
+        specs = pipeline_stages(mode, options["stages"])
         harness = HarnessConfig.from_env(env)
-        effective_harness = resolve_research_harness(harness.harness, env)
+        adapter = create_harness(harness.harness, config=harness, env=env)
+        external = adapter.name != DEFAULT_HARNESS
         if args.dry_run:
+            selected = specs if external else ()
+            skills = discover_skills(options["extra_skill_dirs"]) if external else ()
             plan.update(
                 harness=harness.harness,
-                effective_harness=effective_harness,
+                effective_harness=adapter.name,
+                stages=[spec.name for spec in selected],
+                mcp_attached=external and adapter.capabilities.supports_mcp and (
+                    options["attach_mcp"] or "ai-researcher" in adapter.config.mcp_servers
+                ),
+                allow_mcp_exec=options["allow_mcp_exec"],
+                skills={
+                    spec.name: [skill.name for skill in skills if skill.stage == spec.skill_stage]
+                    for spec in selected
+                },
             )
-    except (ValueError, HarnessUnavailableError) as error:
+    except (OSError, ValueError, HarnessUnavailableError) as error:
         raise CLIError(_redact(str(error), credentials)) from None
     env["AGENT_HARNESS"] = harness.harness
     idea = _read_input(args.idea, args.idea_file, "idea")
     references = _read_input(args.references, args.references_file, "references")
-    mode = RUN_MODES[args.mode]
     task_level = env.get("TASK_LEVEL") or "task1"
     if task_level not in TASK_LEVELS:
         raise CLIError("TASK_LEVEL must be task1 or task2.")
     try:
-        execution_mode = resolve_execution_mode(env=env)
+        execution_mode = resolve_execution_mode(
+            "local" if external and not env.get("EXECUTION_MODE", "").strip() else None,
+            env=env,
+        )
         port = _port(env.get("PORT") or "12345")
         max_iter = int(env.get("MAX_ITER_TIMES") or "0")
     except argparse.ArgumentTypeError as error:
@@ -497,7 +531,9 @@ def _run(args: argparse.Namespace) -> int:
         raise CLIError(
             "Could not load the selected benchmark JSON. Choose an instance from benchmark list."
         ) from None
-    if not isinstance(instance, dict) or task_level not in instance:
+    if not isinstance(instance, dict) or (
+        (not external or idea is None) and task_level not in instance
+    ):
         raise CLIError(
             "The selected benchmark instance does not contain the requested task level."
         )
@@ -518,7 +554,7 @@ def _run(args: argparse.Namespace) -> int:
         task_level=task_level,
         benchmark_path=str(path),
         idea_source="unused"
-        if mode == REFERENCE_IDEA_MODE
+        if mode == REFERENCE_IDEA_MODE and not external
         else _input_source(idea, args.idea_file),
         references_source=_input_source(references, args.references_file),
         execution_mode=execution_mode,
@@ -563,7 +599,9 @@ def _launch_workflow(
         try:
             from main_ai_researcher import main_ai_researcher
 
-            main_ai_researcher(idea, references, mode, log_path=log_path)
+            output = main_ai_researcher(idea, references, mode, log_path=log_path)
+            if isinstance(output, str) and output and mode != PAPER_MODE:
+                print(_redact(output, credentials))
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             print(_redact(str(error), credentials), file=sys.stderr)
             status = 1

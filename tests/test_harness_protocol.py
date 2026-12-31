@@ -46,7 +46,7 @@ from research_agent.token_budget import (
     TokenBudgetTracker,
     use_tracker,
 )
-from research_agent.workflow_config import DETAILED_IDEA_MODE
+from research_agent.workflow_config import DETAILED_IDEA_MODE, resolve_research_harness
 
 
 @pytest.mark.parametrize(
@@ -245,6 +245,7 @@ def test_default_registry_wrappers_accept_custom_names():
             == "fixture-adapter"
         )
         assert "fixture-adapter" in [adapter["name"] for adapter in list_harnesses({})]
+        assert resolve_research_harness("fixture-alias", env={}) == "fixture-adapter"
     finally:
         get_default_registry().unregister("fixture-adapter")
 
@@ -593,5 +594,7 @@ def test_registered_external_adapter_is_available_through_api(
         lambda name, *, path=None: "/fixture/bin/codex" if name == "codex" else None,
     )
     assert create_harness("codex", env={}).name == "codex"
-    assert research_cli.cli(["run", "--harness", "codex", "--dry-run"]) == 2
-    assert "available through the adapter API" in capsys.readouterr().err
+    assert resolve_research_harness("codex", env={}) == "codex"
+    assert research_cli.cli(["run", "--harness", "codex", "--dry-run", "--json"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["harness"] == plan["effective_harness"] == "codex"
