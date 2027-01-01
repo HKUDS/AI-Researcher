@@ -8,6 +8,7 @@ import asyncio
 from typing import Optional
 import datetime
 import global_state
+from research_agent.llm_config import resolve_provider_config
 from research_agent.response_utils import first_completion_choice, resolve_completion, response_field
 from research_agent.token_budget import BudgetExceededError, get_active_tracker
 
@@ -22,14 +23,18 @@ def count_tokens(text: str, model: str = "gpt-4") -> int:
 
 class GPTClient:
     def __init__(self, api_key: str = None, model: str = 'gpt-4o-mini-2024-07-18'):# 'gpt-4o-mini-2024-07-18'):# 'o1-mini-2024-09-12'):
-        self.api_base = os.getenv('API_BASE_URL')
-        if api_key is None:
-            api_key = os.getenv('OPENAI_API_KEY')
-            if api_key is None:
-                raise ValueError("API key must be provided or set in OPENAI_API_KEY environment variable")
-        
+        provider_config = resolve_provider_config(model, api_key=api_key)
+        self.api_base = provider_config.api_base
+        if provider_config.provider == "ollama" and self.api_base and not self.api_base.rstrip("/").endswith("/v1"):
+            self.api_base = f"{self.api_base.rstrip('/')}/v1"
+        resolved_key = api_key or provider_config.api_key
+        if not resolved_key:
+            raise ValueError(
+                "API key must be provided or configured via LLM_API_KEY / provider API key environment variable"
+            )
+
         self.client = openai.AsyncClient(
-            api_key=api_key,
+            api_key=resolved_key,
             base_url=self.api_base,
             timeout=240.0,
             max_retries=0

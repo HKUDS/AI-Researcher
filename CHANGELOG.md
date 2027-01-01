@@ -14,6 +14,7 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 - Added staged research workflows for external harnesses with stage-specific skills, optional scientific MCP tools, session resumption, and per-run research summaries and manifests. Use `ai-researcher run --stages` to select a subset and `--dry-run` to inspect the plan.
 - Added opt-in durable checkpoints with `ai-researcher run --checkpoint-dir` or `CHECKPOINT_DIR`. Resume an external harness workflow with `ai-researcher resume <run_id>` to reuse completed stages and cumulative token and cost totals. Use `ai-researcher checkpoints` to inspect and manage saved runs.
 - Added durable replay of completed non-streaming LLM requests for MetaChain and the built-in harness. Replay validates the prompt and model and preserves usage across interruptions. The built-in workflow runs its tool steps again during resume. Thanks to @assass1nlike for the request checkpoint design in [#101](https://github.com/HKUDS/AI-Researcher/pull/101).
+- Added external-harness LaTeX paper generation with bounded `pdflatex`/`bibtex` self-repair via `ai-researcher paper --harness` (`--workspace`, `--run-id`, `--output-dir`, `--max-repair-attempts`) and single-command `ai-researcher run --harness <name> --paper`. Updated `GPTClient` in `paper_agent` to resolve multi-provider LLM settings via `research_agent.llm_config`.
 
 ### Fixed
 

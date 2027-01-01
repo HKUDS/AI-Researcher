@@ -58,6 +58,11 @@ WORKFLOW_SETTINGS = {
     "skills_dir": "HARNESS_SKILLS_DIR",
     "allow_mcp_exec": "HARNESS_MCP_ALLOW_EXEC",
     "no_mcp": "HARNESS_ATTACH_MCP",
+    "paper": "RUN_GENERATE_PAPER",
+    "paper_workspace": "PAPER_WORKSPACE",
+    "paper_output_dir": "PAPER_OUTPUT_DIR",
+    "paper_run_id": "PAPER_RUN_ID",
+    "max_repair_attempts": "PAPER_MAX_REPAIR_ATTEMPTS",
     "category": "CATEGORY",
     "instance_id": "INSTANCE_ID",
     "model": "COMPLETION_MODEL",
@@ -394,6 +399,50 @@ def _add_budget_and_log_arguments(parser: argparse.ArgumentParser) -> None:
 
 def add_paper_arguments(parser: argparse.ArgumentParser) -> None:
     _add_workflow_arguments(parser, paper=True)
+    _add_checkpoint_directory(parser)
+    parser.add_argument(
+        "--harness",
+        help="Set AGENT_HARNESS for paper generation (builtin by default).",
+    )
+    parser.add_argument(
+        "--workspace",
+        dest="paper_workspace",
+        type=Path,
+        help="Source research workspace for external harness paper generation (PAPER_WORKSPACE).",
+    )
+    parser.add_argument(
+        "--run-id",
+        dest="paper_run_id",
+        help="Checkpoint run ID whose workspace should be used for paper generation (PAPER_RUN_ID).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        dest="paper_output_dir",
+        type=Path,
+        help="Directory for generated LaTeX sources and PDF (PAPER_OUTPUT_DIR).",
+    )
+    parser.add_argument(
+        "--max-repair-attempts",
+        type=int,
+        default=None,
+        help="Maximum LaTeX compile self-repair attempts (0-5, default: 2).",
+    )
+    parser.add_argument(
+        "--skills-dir",
+        help="Add a directory of workflow SKILL.md files.",
+    )
+    parser.add_argument(
+        "--allow-mcp-exec",
+        action="store_true",
+        default=None,
+        help="Enable host command execution through the scientific MCP server.",
+    )
+    parser.add_argument(
+        "--no-mcp",
+        action="store_true",
+        default=None,
+        help="Disable automatic scientific MCP server attachment.",
+    )
     parser.set_defaults(handler=run_paper)
 
 
@@ -414,6 +463,18 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--no-mcp", action="store_true", default=None,
         help="Disable automatic scientific MCP server attachment.",
+    )
+    parser.add_argument(
+        "--paper", action="store_true", default=None,
+        help="Also draft and compile a LaTeX paper PDF after an external harness run.",
+    )
+    parser.add_argument(
+        "--paper-output-dir", type=Path,
+        help="Output directory for the generated LaTeX paper when --paper is set.",
+    )
+    parser.add_argument(
+        "--max-repair-attempts", type=int, default=None,
+        help="Maximum LaTeX compile self-repair attempts when --paper is set (0-5, default: 2).",
     )
     parser.add_argument(
         "--mode",
@@ -506,6 +567,21 @@ def _run(args: argparse.Namespace) -> int:
         harness = HarnessConfig.from_env(env)
         adapter = create_harness(harness.harness, config=harness, env=env)
         external = adapter.name != DEFAULT_HARNESS
+        generate_paper = (
+            env.get("RUN_GENERATE_PAPER", "").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
+        if generate_paper and not external:
+            raise ValueError(
+                "--paper requires an external harness (for example, --harness codex); "
+                "for builtin runs, follow up with 'ai-researcher paper'."
+            )
+        if generate_paper:
+            from paper_agent.harness_paper import parse_repair_attempts
+
+            paper_repairs = parse_repair_attempts(env.get("PAPER_MAX_REPAIR_ATTEMPTS"))
+        else:
+            paper_repairs = None
         if args.dry_run:
             if checkpoint:
                 directory = checkpoint["checkpoint_dir"]
@@ -530,6 +606,12 @@ def _run(args: argparse.Namespace) -> int:
                     for spec in selected
                 },
             )
+            if generate_paper:
+                plan.update(
+                    generate_paper=True,
+                    paper_max_repair_attempts=paper_repairs,
+                    latex_tools=_tools(LATEX_TOOLS),
+                )
     except (CheckpointError, OSError, ValueError, HarnessUnavailableError) as error:
         raise CLIError(_redact(str(error), credentials)) from None
     env["AGENT_HARNESS"] = harness.harness
@@ -639,7 +721,9 @@ def _launch_workflow(
 
             options = {"saved_request": saved_request} if saved_request is not None else {}
             output = main_ai_researcher(idea, references, mode, log_path=log_path, **options)
-            if isinstance(output, str) and output and mode != PAPER_MODE:
+            if mode == PAPER_MODE and isinstance(output, (str, Path)) and str(output):
+                print(_redact(f"Paper PDF: {output}", credentials))
+            elif isinstance(output, str) and output and mode != PAPER_MODE:
                 print(_redact(output, credentials))
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             print(_redact(str(error), credentials), file=sys.stderr)
@@ -653,8 +737,27 @@ def _launch_workflow(
 
 def run_paper(args: argparse.Namespace) -> int:
     env, credentials, plan = _workflow_plan(args)
+    try:
+        from paper_agent.harness_paper import parse_repair_attempts
+
+        harness = HarnessConfig.from_env(env)
+        adapter = create_harness(harness.harness, config=harness, env=env)
+        external = adapter.name != DEFAULT_HARNESS
+        repairs = parse_repair_attempts(env.get("PAPER_MAX_REPAIR_ATTEMPTS"))
+    except (ValueError, HarnessUnavailableError) as error:
+        raise CLIError(_redact(str(error), credentials)) from None
+    env["AGENT_HARNESS"] = harness.harness
     if args.dry_run:
         plan.update(mode=PAPER_MODE, tools=_tools(LATEX_TOOLS))
+        if external:
+            plan.update(
+                harness=harness.harness,
+                effective_harness=adapter.name,
+                workspace=env.get("PAPER_WORKSPACE", "").strip() or None,
+                run_id=env.get("PAPER_RUN_ID", "").strip() or None,
+                output_dir=env.get("PAPER_OUTPUT_DIR", "").strip() or None,
+                max_repair_attempts=repairs,
+            )
         print_report(
             _redact(plan, credentials), as_json=args.json, title="Paper generation plan"
         )
