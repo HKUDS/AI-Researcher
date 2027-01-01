@@ -90,6 +90,7 @@ ENV_GUIDES = {
     "MAX_COST_USD": "Maximum estimated chat cost in USD per run. Empty or 0 disables the limit.",
     "OPENAI_API_KEY": "https://platform.openai.com/api-keys",
     "OPENROUTER_API_KEY": "https://openrouter.ai/keys",
+    "TRUSTEDROUTER_API_KEY": "https://trustedrouter.com/console/api-keys?utm_source=ai-researcher",
     "ANTHROPIC_API_KEY": "https://console.anthropic.com/settings/keys",
     "GEMINI_API_KEY": "https://aistudio.google.com/app/apikey",
     "DEEPSEEK_API_KEY": "https://platform.deepseek.com/api_keys",

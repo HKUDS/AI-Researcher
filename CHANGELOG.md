@@ -8,6 +8,7 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 
 - Added a pluggable research harness protocol and registry, plus a built-in adapter with skill prompts, task events, and token budget tracking.
 - Added harness selection to research runs, harness diagnostics to `ai-researcher doctor`, and `ai-researcher harness list` to show registered adapters and detected external binaries.
+- Added a TrustedRouter provider preset for research, paper, and embedding requests, selected with `LLM_PROVIDER=trustedrouter` or a `trustedrouter/` model prefix.
 - Registered Claude Code, Codex CLI, Pi Coding Agent, and OpenHarness adapters with streamed events, token budget tracking, session resumption, and task timeouts.
 - Added a scientific MCP server over stdio with search, benchmark inspection, workspace file access, runtime diagnostics, and opt-in host command execution. Use `ai-researcher mcp config` to generate client configuration.
 - Bundled five scientific workflow skills for literature surveys, ideation, experiment design, implementation, and paper writing. Browse them through `ai-researcher skills` or use them as MCP resources, prompts, or harness skills.

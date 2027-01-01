@@ -168,9 +168,12 @@ Copy `.env.template` to `.env`, then choose a provider and set `COMPLETION_MODEL
 | `gemini` | `gemini-2.5-flash` | `GEMINI_API_KEY` |
 | `deepseek` | `deepseek-chat` | `DEEPSEEK_API_KEY` |
 | `openrouter` | `openrouter/auto` | `OPENROUTER_API_KEY` |
+| `trustedrouter` | `trustedrouter/auto` | `TRUSTEDROUTER_API_KEY` |
 | `ollama` | `qwen3:8b` | Optional |
 | `vllm` | `vllm/openai/gpt-oss-20b` | Optional for local servers |
 | `openai_compatible` | Your server's model ID | `LLM_API_KEY` for hosted servers |
+
+For [TrustedRouter](https://trustedrouter.com?utm_source=ai-researcher), put `trustedrouter/` before any ID from its [model list](https://api.trustedrouter.com/v1/models), for example `trustedrouter/anthropic/claude-sonnet-5.5`. Without an `OPENAI_API_KEY`, embeddings use TrustedRouter too, so set `EMBEDDING_MODEL=openai/text-embedding-3-small`.
 
 For a local OpenAI-compatible server that advertises the model as `gpt-oss`, use these settings. Omit `LLM_API_KEY` for an unauthenticated loopback endpoint. For embeddings on that endpoint, set `EMBEDDING_MODEL` to the ID of a model it serves for embeddings.
 
