@@ -6,7 +6,7 @@ Train a GNN model for node classification on the given dataset.
 DATASET = r"""
 The dataset for node classification is Cora, Citeseer, PubMed. 
 
-You should the following code to load the dataset (detailed in the repository of GraphMAE in the directory `/workplace/dataset_candidate/GraphMAE`):
+You should use the following code to load the dataset (detailed in the repository of GraphMAE in the directory `/workplace/dataset_candidate/GraphMAE`):
 
 \begin{verbatim}
 import torch
@@ -118,7 +118,7 @@ COMPARISON = r"""
 """
 
 EVALUATION = r"""
-For supervised settings, you should train the model with supervision on the training set and evaluate the trained mosdel on the test set.
+For supervised settings, you should train the model with supervision on the training set and evaluate the trained model on the test set.
 
 For self-supervised settings, you should first train a GNN encoder by the model without supervision, and then freeze the parameters of the encoder and generate all the nodes' embeddings. 
 For evaluation, you should train a linear classifier and report the mean accuracy on the test nodes through 20 random initializations. 
