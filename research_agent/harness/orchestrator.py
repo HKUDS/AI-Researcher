@@ -53,6 +53,54 @@ from .registry import create_harness
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _MCP_SERVER = "ai-researcher"
+_IGNORED_WORKSPACE_DIRS = frozenset({"stages", "dataset_candidate", "__pycache__", ".git"})
+_IGNORED_WORKSPACE_FILES = frozenset({"run_manifest.json", "research_summary.md"})
+
+
+def _read_regular_file(path: Path, workplace: Path) -> bytes | None:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        if not path.resolve().is_relative_to(workplace):
+            return None
+        return path.read_bytes()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _workspace_file_states(workplace: Path) -> dict[str, tuple[int, int]]:
+    states: dict[str, tuple[int, int]] = {}
+    if not workplace.is_dir():
+        return states
+    for root, dirs, files in os.walk(workplace):
+        root_path = Path(root)
+        rel_root = root_path.relative_to(workplace)
+        dirs[:] = sorted(
+            name
+            for name in dirs
+            if not name.startswith(".")
+            and (rel_root != Path(".") or name not in _IGNORED_WORKSPACE_DIRS)
+            and name != "__pycache__"
+            and not (root_path / name).is_symlink()
+        )
+        for name in sorted(files):
+            if name.startswith(".") or name.endswith(".pyc"):
+                continue
+            if rel_root == Path(".") and name in _IGNORED_WORKSPACE_FILES:
+                continue
+            candidate = root_path / name
+            try:
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                resolved = candidate.resolve()
+                if not resolved.is_relative_to(workplace):
+                    continue
+                stat_result = candidate.stat()
+            except (OSError, RuntimeError):
+                continue
+            rel = candidate.relative_to(workplace).as_posix()
+            states[rel] = (stat_result.st_mtime_ns, stat_result.st_size)
+    return states
 
 
 class _OrchestrationData(_Serializable):
@@ -555,11 +603,31 @@ class ResearchHarnessOrchestrator:
             spec: StageSpec,
             stage_result: HarnessResult,
             skill_names: list[str],
+            *,
+            prior_stage_file: bytes | None = None,
+            workspace_files: list[str] | None = None,
         ) -> StageOutcome:
-            output = redact(stage_result.output_text, credentials)
             output_file = workplace / "stages" / f"{spec.name}.md"
+            raw_output = stage_result.output_text
+            current_stage_file = (
+                _read_regular_file(output_file, workplace) if stage_result.ok else None
+            )
+            if (
+                current_stage_file is not None
+                and current_stage_file != prior_stage_file
+            ):
+                authored = current_stage_file.decode("utf-8", errors="replace")
+                if authored.strip():
+                    raw_output = authored
+            output = redact(raw_output, credentials)
             if checkpoint is None:
                 output_file.write_text(output, encoding="utf-8")
+            metadata = redact(stage_result.metadata, credentials, keys=True)
+            if workspace_files:
+                metadata = {
+                    **metadata,
+                    "workspace_files": redact(workspace_files, credentials),
+                }
             outcome = StageOutcome(
                 stage=spec.name,
                 status=stage_result.status,
@@ -578,7 +646,7 @@ class ResearchHarnessOrchestrator:
                 ),
                 artifacts=redact(list(stage_result.artifacts), credentials),
                 skills_used=redact(skill_names, credentials),
-                metadata=redact(stage_result.metadata, credentials, keys=True),
+                metadata=metadata,
             )
             outcome._credentials = credentials
             result.stages.append(outcome)
@@ -634,6 +702,9 @@ class ResearchHarnessOrchestrator:
             task = _stage_task(
                 spec, request, workplace, idea, references, result, resume_id
             )
+            stage_file = workplace / "stages" / f"{spec.name}.md"
+            prior_stage_file = _read_regular_file(stage_file, workplace)
+            before_files = _workspace_file_states(workplace)
             log(f"{spec.name} started.")
             journal = (
                 RequestCheckpointJournal(
@@ -704,7 +775,19 @@ class ResearchHarnessOrchestrator:
                     finish("failed", outcome, stage_order)
                 raise
 
-            outcome = make_outcome(spec, stage_result, skill_names)
+            after_files = _workspace_file_states(workplace)
+            changed_files = sorted(
+                rel
+                for rel, state in after_files.items()
+                if before_files.get(rel) != state
+            )
+            outcome = make_outcome(
+                spec,
+                stage_result,
+                skill_names,
+                prior_stage_file=prior_stage_file,
+                workspace_files=changed_files,
+            )
             if not outcome.ok:
                 detail = (
                     outcome.metadata.get("error")

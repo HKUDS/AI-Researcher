@@ -38,6 +38,7 @@ class CliStreamState:
     session_id: str | None = None
     text_chunks: list[str] = field(default_factory=list)
     final_text: str | None = None
+    final_text_locked: bool = False
     usage: HarnessUsage | None = None
     error_message: str | None = None
     model: str | None = None

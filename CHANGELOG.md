@@ -15,6 +15,13 @@ All notable changes to AI-Researcher are documented in this file. The format fol
 - Added opt-in durable checkpoints with `ai-researcher run --checkpoint-dir` or `CHECKPOINT_DIR`. Resume an external harness workflow with `ai-researcher resume <run_id>` to reuse completed stages and cumulative token and cost totals. Use `ai-researcher checkpoints` to inspect and manage saved runs.
 - Added durable replay of completed non-streaming LLM requests for MetaChain and the built-in harness. Replay validates the prompt and model and preserves usage across interruptions. The built-in workflow runs its tool steps again during resume. Thanks to @assass1nlike for the request checkpoint design in [#101](https://github.com/HKUDS/AI-Researcher/pull/101).
 
+### Fixed
+
+- Passed `--skip-git-repo-check`, `-s workspace-write`, and non-interactive `approvals_reviewer="auto_review"` defaults in the Codex CLI adapter unless overridden in `HARNESS_ARGS`, parsed `tool_call` items, and preserved `final_answer` messages over `commentary`.
+- Added MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so MCP clients can distinguish read-only scientific tools from host command execution.
+- Preserved harness-authored `stages/<stage>.md` reports instead of overwriting them with short final messages, recorded modified workspace files per stage in `run_manifest.json`, and honored `LOCAL_ROOT` for external harness and checkpointed workspaces.
+- Streamed external harness stage progress lines in the Web GUI live log panel and warned when `MAX_COST_USD` cannot account for unpriced models.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

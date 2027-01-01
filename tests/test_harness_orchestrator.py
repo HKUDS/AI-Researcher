@@ -537,3 +537,69 @@ def test_cli_dry_run_and_launch_restore_environment(
     )
     manifest = read_json(manifest_path)
     assert manifest["allow_mcp_exec"] is True and manifest["mcp_attached"] is False
+
+
+def test_preserves_harness_authored_stage_note_and_tracks_workspace_files(
+    request_spec, env, tmp_path
+):
+    binary = tmp_path / "codex-writer"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        + textwrap.dedent("""
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            sys.stdin.read()
+            stage = os.environ["AI_RESEARCHER_STAGE"]
+            secret = os.environ["FIXTURE_TOKEN"]
+            Path(f"stages/{stage}.md").write_text(
+                f"# Full {stage} report\\n\\nDetailed findings ({secret}).\\n",
+                encoding="utf-8",
+            )
+            Path("experiment.py").write_text("print('ok')\\n", encoding="utf-8")
+            Path("results.json").write_text('{"acc": 0.9}\\n', encoding="utf-8")
+            print(json.dumps({"type": "thread.started", "thread_id": "t-writer"}))
+            print(json.dumps({
+                "type": "item.completed",
+                "item": {"type": "agent_message", "text": f"Saved to stages/{stage}.md."},
+            }))
+            print(json.dumps({
+                "type": "turn.completed", "usage": {"input_tokens": 5, "output_tokens": 3},
+            }))
+        """),
+        encoding="utf-8",
+    )
+    binary.chmod(0o700)
+    adapter = CodexCliHarness(HarnessConfig(harness="codex", binary=str(binary)))
+    request = replace(
+        request_spec,
+        stages=("survey",),
+        checkpoint_dir=tmp_path / "checkpoints",
+        run_id="authored-stage",
+    )
+    result = ResearchHarnessOrchestrator(adapter, env).run(request)
+    assert result.ok
+    stage = result.stages[0]
+    expected = "# Full survey report\n\nDetailed findings ([redacted]).\n"
+    assert stage.output_text == expected
+    assert Path(stage.output_file).read_text(encoding="utf-8") == expected
+    assert CANARY not in Path(stage.output_file).read_text(encoding="utf-8")
+    assert stage.metadata["workspace_files"] == ["experiment.py", "results.json"]
+    assert expected in Path(result.summary_path).read_text(encoding="utf-8")
+
+
+def test_launcher_external_honors_local_root(launch_environment, tmp_path, monkeypatch):
+    custom_root = tmp_path / "external-runs"
+    monkeypatch.setenv("AGENT_HARNESS", "codex")
+    monkeypatch.setenv("LOCAL_ROOT", str(custom_root))
+    monkeypatch.setenv("HARNESS_STAGES", "survey")
+    monkeypatch.setenv("HARNESS_ATTACH_MCP", "false")
+    assert (
+        launcher.main_ai_researcher(None, None, DETAILED_IDEA_MODE)
+        == "survey output [redacted]"
+    )
+    assert not (tmp_path / "research_agent" / "workplace_paper").exists()
+    (manifest_path,) = custom_root.rglob("run_manifest.json")
+    assert read_json(manifest_path)["status"] == "completed"

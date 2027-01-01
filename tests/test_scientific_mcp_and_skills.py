@@ -220,7 +220,24 @@ def test_initialize_ping_and_tool_discovery(server):
         tool["description"] and tool["inputSchema"]["type"] == "object"
         for tool in listing
     )
+    for tool in listing:
+        assert tool["annotations"]["readOnlyHint"] is True
+        assert tool["annotations"]["destructiveHint"] is False
+        assert tool["annotations"]["idempotentHint"] is True
+        assert tool["annotations"]["openWorldHint"] is (
+            tool["name"] in {"scientific_search", "arxiv_paper_search"}
+        )
     assert "run_sandbox_command" not in create_scientific_tools()
+    exec_tools = {
+        tool["name"]: tool
+        for tool in create_scientific_tools(allow_exec=True).list_tools()
+    }
+    assert exec_tools["run_sandbox_command"]["annotations"] == {
+        "readOnlyHint": False,
+        "destructiveHint": True,
+        "idempotentHint": False,
+        "openWorldHint": True,
+    }
 
 
 def test_search_tools(server, monkeypatch):
