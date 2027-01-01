@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import json
 import logging
 import os
 from contextlib import closing, contextmanager
@@ -9,6 +10,14 @@ from tempfile import mkdtemp
 from dotenv import dotenv_values
 
 import global_state
+from research_agent.checkpoints import (
+    CheckpointStore,
+    RequestCheckpointJournal,
+    checkpoint_options,
+    compute_run_fingerprint,
+    new_run_id,
+    use_request_journal,
+)
 from research_agent.harness import (
     DEFAULT_HARNESS,
     OrchestrationRequest,
@@ -20,12 +29,14 @@ from research_agent.inno.environment.local_sandbox import (
     VALID_EXECUTION_MODES,
     resolve_execution_mode,
 )
-from research_agent.llm_config import DEFAULT_COMPLETION_MODEL
+from research_agent.llm_config import DEFAULT_COMPLETION_MODEL, resolve_cheep_model
 from research_agent.token_budget import (
     BudgetConfig,
+    BudgetExceededError,
     TokenBudgetTracker,
     add_budget_arguments,
     budget_env_with_overrides,
+    get_active_tracker,
     track_usage_run,
 )
 from research_agent.workflow_config import (
@@ -138,7 +149,7 @@ def _get_env_int(name, default):
         ) from error
 
 
-def main_ai_researcher(input, reference, mode, *, log_path=None):
+def main_ai_researcher(input, reference, mode, *, log_path=None, saved_request=None):
     if not global_state.RUN_LOCK.acquire(blocking=False):
         raise RuntimeError("Another research run is already in progress.")
 
@@ -153,7 +164,7 @@ def main_ai_researcher(input, reference, mode, *, log_path=None):
         with _run_environment():
             tracker = TokenBudgetTracker.from_env()
             with track_usage_run(tracker):
-                return _run_mode(input, reference, mode, log_path)
+                return _run_mode(input, reference, mode, log_path, saved_request)
     finally:
         try:
             if previous_dir is not None:
@@ -166,7 +177,7 @@ def main_ai_researcher(input, reference, mode, *, log_path=None):
             global_state.RUN_LOCK.release()
 
 
-def _run_mode(input, reference, mode, log_path):
+def _run_mode(input, reference, mode, log_path, saved_request=None):
     match mode:
         case mode if mode in (DETAILED_IDEA_MODE, REFERENCE_IDEA_MODE):
             args = get_args_research([])
@@ -183,9 +194,13 @@ def _run_mode(input, reference, mode, log_path):
                 / f"{instance_id}.json"
             )
             args.task_level = os.getenv("TASK_LEVEL") or args.task_level
+            checkpoint = checkpoint_options(os.environ)
+            if saved_request is not None:
+                args.instance_path = saved_request["instance_path"]
             if args.harness != DEFAULT_HARNESS:
                 return _run_external(
-                    args, instance_id, input, reference, mode, log_path, requested_harness
+                    args, instance_id, input, reference, mode, log_path, requested_harness,
+                    checkpoint, saved_request,
                 )
 
             args.container_name = os.getenv("CONTAINER_NAME") or args.container_name
@@ -197,15 +212,9 @@ def _run_mode(input, reference, mode, log_path):
             args.log_path = str(log_path) if log_path is not None else None
             args.model = os.getenv("COMPLETION_MODEL") or DEFAULT_COMPLETION_MODEL
 
-            os.chdir(PROJECT_DIR / "research_agent")
-            if mode == DETAILED_IDEA_MODE:
-                from research_agent import run_infer_plan
-
-                return run_infer_plan.main(args, input, reference)
-            else:
-                from research_agent import run_infer_idea
-
-                return run_infer_idea.main(args, reference)
+            if checkpoint:
+                return _run_checkpointed_builtin(args, instance_id, input, reference, mode, checkpoint)
+            return _run_builtin(args, input, reference, mode)
         case mode if mode == PAPER_MODE:
             os.chdir(PROJECT_DIR)
             from paper_agent import writing
@@ -219,23 +228,122 @@ def _run_mode(input, reference, mode, log_path):
             raise ValueError(f"Unsupported research mode {mode!r}.")
 
 
-def _run_external(args, instance_id, idea, references, mode, log_path, harness):
-    options = harness_workflow_options(os.environ)
+def _run_builtin(args, idea, references, mode):
+    os.chdir(PROJECT_DIR / "research_agent")
+    if mode == DETAILED_IDEA_MODE:
+        from research_agent import run_infer_plan
+
+        return run_infer_plan.main(args, idea, references)
+    from research_agent import run_infer_idea
+
+    return run_infer_idea.main(args, references)
+
+
+def _run_checkpointed_builtin(args, instance_id, idea, references, mode, checkpoint):
+    tracker = get_active_tracker()
+    directory = checkpoint["checkpoint_dir"]
+    run_id = checkpoint["run_id"] or new_run_id(args.category, instance_id)
+    resume = checkpoint["resume"]
+    store = CheckpointStore(directory, create=not resume)
+    instance_path = Path(args.instance_path).expanduser().absolute()
+    instance = json.loads(instance_path.read_text(encoding="utf-8"))
+    request = {
+        "mode": mode,
+        "category": args.category,
+        "instance_id": instance_id,
+        "instance_path": instance_path,
+        "harness": DEFAULT_HARNESS,
+        "task_level": args.task_level,
+        "idea": idea,
+        "references": references,
+        "stages": [],
+        "execution_mode": args.execution_mode,
+        "builtin_settings": {
+            "COMPLETION_MODEL": args.model,
+            "CHEEP_MODEL": resolve_cheep_model(),
+            "LLM_PROVIDER": os.getenv("LLM_PROVIDER") or "",
+            "SEARCH_PROVIDER": os.getenv("SEARCH_PROVIDER") or "",
+            "WORKPLACE_NAME": args.workplace_name,
+            "CONTAINER_NAME": args.container_name,
+            "CACHE_PATH": args.cache_path,
+            "PORT": args.port,
+            "MAX_ITER_TIMES": args.max_iter_times,
+        },
+    }
+    validate_selection(args.workplace_name)
+    fingerprint = compute_run_fingerprint({
+        **request,
+        "benchmark": instance,
+    })
+    workplace = (
+        PROJECT_DIR / "research_agent" / "workplace_paper" / "checkpoints"
+        / args.category / instance_id / f"run-{os.urandom(8).hex()}"
+    )
+    with store.run_lease(
+        run_id, fingerprint, request=request, workplace=workplace, resume=resume,
+    ) as token:
+        if resume:
+            saved = store.get_run(run_id)
+            if saved["usage"] is not None:
+                tracker.seed_from_snapshot(saved["usage"])
+            if saved["status"] == "completed":
+                return saved["metadata"].get("output")
+            workplace = Path(saved["workplace"])
+
+        args.checkpoint_workplace = str(workplace)
+        args.container_name = f"{args.container_name}_{workplace.name}"
+        args.cache_path = str(workplace / Path(args.cache_path).name)
+        store.save_progress(run_id, token, status="running", usage=tracker.snapshot())
+        journal = RequestCheckpointJournal(store, run_id, token)
+        try:
+            with use_request_journal(journal):
+                output = _run_builtin(args, idea, references, mode)
+            journal.ensure_replayed()
+        except BaseException as error:
+            status = "budget_exceeded" if isinstance(error, BudgetExceededError) else "failed"
+            store.save_progress(run_id, token, status=status, usage=tracker.snapshot(),
+                                metadata={"error": str(error)})
+            raise
+        store.save_progress(
+            run_id, token, status="completed", usage=tracker.snapshot(),
+            metadata={"output": output} if isinstance(output, str) else None,
+        )
+        return output
+
+
+def _run_external(args, instance_id, idea, references, mode, log_path, harness,
+                  checkpoint, saved_request):
+    if saved_request is None:
+        options = harness_workflow_options(os.environ)
+        reuse_session = True
+    else:
+        options = {
+            "stages": tuple(saved_request["stages"]),
+            "extra_skill_dirs": tuple(map(Path, saved_request["extra_skill_dirs"])),
+            "attach_mcp": saved_request["attach_mcp"],
+            "allow_mcp_exec": saved_request["allow_mcp_exec"],
+        }
+        reuse_session = saved_request["reuse_session"]
     pipeline_stages(mode, options["stages"])
     execution_mode = resolve_execution_mode(os.getenv("EXECUTION_MODE", "").strip() or "local")
-    workplace_name = os.getenv("WORKPLACE_NAME") or args.workplace_name
-    try:
-        validate_selection(workplace_name)
-    except ValueError:
-        raise ValueError("WORKPLACE_NAME must be a simple name without path separators.") from None
     root = PROJECT_DIR / "research_agent" / "workplace_paper"
-    parent = (root / "harness" / args.category / instance_id / workplace_name).resolve()
-    if not parent.is_relative_to(root):
-        raise ValueError("The harness workspace must be inside research_agent/workplace_paper.")
-    parent.mkdir(parents=True, exist_ok=True)
-    workplace = Path(mkdtemp(prefix="run-", dir=parent))
+    workplace = root
+    if not checkpoint.get("resume"):
+        workplace_name = os.getenv("WORKPLACE_NAME") or args.workplace_name
+        try:
+            validate_selection(workplace_name)
+        except ValueError:
+            raise ValueError("WORKPLACE_NAME must be a simple name without path separators.") from None
+        parent = (root / "harness" / args.category / instance_id / workplace_name).resolve()
+        if not parent.is_relative_to(root):
+            raise ValueError("The harness workspace must be inside research_agent/workplace_paper.")
+        if checkpoint:
+            workplace = parent / f"run-{os.urandom(8).hex()}"
+        else:
+            parent.mkdir(parents=True, exist_ok=True)
+            workplace = Path(mkdtemp(prefix="run-", dir=parent))
     request = OrchestrationRequest(
-        mode=mode,
+        mode=saved_request["mode"] if saved_request is not None else mode,
         category=args.category,
         instance_id=instance_id,
         instance_path=Path(args.instance_path),
@@ -246,7 +354,9 @@ def _run_external(args, instance_id, idea, references, mode, log_path, harness):
         harness=harness,
         execution_mode=execution_mode,
         log_path=Path(log_path) if log_path is not None else None,
+        reuse_session=reuse_session,
         **options,
+        **checkpoint,
     )
     result = run_harness_workflow(request)
     if not result.ok:

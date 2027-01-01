@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from ipaddress import ip_address
@@ -292,6 +292,13 @@ class _Totals:
     total_cost_usd: Decimal = Decimal(0)
     unpriced_calls: int = 0
 
+    @classmethod
+    def from_summary(cls, summary: Mapping[str, Any]) -> "_Totals":
+        values = {field.name: summary[field.name] for field in fields(cls) if field.name in summary}
+        if "total_cost_usd" in values:
+            values["total_cost_usd"] = Decimal(str(values["total_cost_usd"]))
+        return cls(**values)
+
     def add(self, record: UsageRecord) -> None:
         self.calls += 1
         self.prompt_tokens += record.prompt_tokens
@@ -432,10 +439,26 @@ class TokenBudgetTracker:
             if error := self._budget_error():
                 raise error
 
+    def seed_from_snapshot(self, snapshot: Mapping[str, Any]) -> None:
+        """Restore cumulative usage while keeping this attempt's limits and reporting settings."""
+        with self._lock:
+            self._totals = _Totals.from_summary(snapshot)
+            self._by_model = {
+                model: _Totals.from_summary(totals)
+                for model, totals in snapshot.get("by_model", {}).items()
+            }
+            self._by_source = {
+                source: _Totals.from_summary(totals)
+                for source, totals in snapshot.get("by_source", {}).items()
+            }
+            self._records.clear()
+            self._warned.clear()
+
     def record_response(
         self, response: Any, *, model: str, source: str = "llm", messages: list[Any] | None = None,
         cost_usd: float | None = None, api_base: str | None = None,
         log_call: Callable[[str], None] | None = None, log_warning: Callable[[str], None] | None = None,
+        commit: Callable[[UsageRecord, dict[str, Any]], None] | None = None,
     ) -> UsageRecord:
         prompt, completion, total, cached, estimated = extract_usage(response, messages=messages)
         cost = _numeric_cost(cost_usd)
@@ -449,7 +472,7 @@ class TokenBudgetTracker:
             datetime.now(UTC).isoformat(), model, source, prompt, completion, total, cached,
             cost, estimated, cost_estimated,
         )
-        return self._record(record, log_call=log_call, log_warning=log_warning)
+        return self._record(record, log_call=log_call, log_warning=log_warning, commit=commit)
 
     def record_usage(
         self, *, model: str, source: str, prompt_tokens: int, completion_tokens: int,
@@ -474,13 +497,17 @@ class TokenBudgetTracker:
         *,
         log_call: Callable[[str], None] | None = None,
         log_warning: Callable[[str], None] | None = None,
+        commit: Callable[[UsageRecord, dict[str, Any]], None] | None = None,
     ) -> UsageRecord:
         warnings = []
         with self._lock:
+            if commit is None:
+                self._totals.add(record)
+                self._by_model.setdefault(record.model, _Totals()).add(record)
+                self._by_source.setdefault(record.source, _Totals()).add(record)
+            else:
+                self._commit_record(record, commit)
             self._records.append(record)
-            self._totals.add(record)
-            self._by_model.setdefault(record.model, _Totals()).add(record)
-            self._by_source.setdefault(record.source, _Totals()).add(record)
             for limit_type, limit, current in self._limits():
                 if limit_type not in self._warned and current / limit >= self.config.warn_ratio:
                     self._warned.add(limit_type)
@@ -510,6 +537,23 @@ class TokenBudgetTracker:
             if error is not None:
                 raise error
         return record
+
+    def _commit_record(
+        self, record: UsageRecord, commit: Callable[[UsageRecord, dict[str, Any]], None],
+    ) -> None:
+        # Hold the tracker lock through the commit so the snapshot and response agree.
+        totals, by_model, by_source = self._totals, self._by_model, self._by_source
+        self._totals = replace(totals)
+        self._by_model = {**by_model, record.model: replace(by_model.get(record.model, _Totals()))}
+        self._by_source = {**by_source, record.source: replace(by_source.get(record.source, _Totals()))}
+        self._totals.add(record)
+        self._by_model[record.model].add(record)
+        self._by_source[record.source].add(record)
+        try:
+            commit(record, self.snapshot())
+        except BaseException:
+            self._totals, self._by_model, self._by_source = totals, by_model, by_source
+            raise
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:

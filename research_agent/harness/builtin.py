@@ -2,10 +2,11 @@
 
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import asdict, replace
 from time import perf_counter
 from typing import Any
 
+from research_agent.checkpoints import CheckpointError, get_active_journal
 from research_agent.llm_config import DEFAULT_COMPLETION_MODEL, build_completion_kwargs
 from research_agent.response_utils import first_completion_choice, response_field
 from research_agent.token_budget import (
@@ -63,10 +64,9 @@ class BuiltinHarness(HarnessAdapter):
 
     def _complete(self, task: HarnessTask) -> HarnessResult:
         tracker = get_active_tracker()
-        if tracker is not None:
+        journal = get_active_journal()
+        if journal is None and tracker is not None:
             tracker.check_budget()
-
-        from litellm import completion
 
         messages = []
         if task.system_prompt:
@@ -82,8 +82,43 @@ class BuiltinHarness(HarnessAdapter):
             provider=self.config.provider,
             extra_kwargs={"messages": messages, "timeout": timeout},
         )
+        scope = self.name
+        fingerprint = journal.fingerprint(params) if journal is not None else ""
+        if journal is not None:
+            replay = journal.next_replay_entry(scope, fingerprint)
+            if replay is not None:
+                response, usage = replay
+                return self._completion_result(
+                    response, HarnessUsage(**usage) if usage else None
+                )
+            if tracker is not None:
+                tracker.check_budget()
+
+        from litellm import completion
+
         response = completion(**params)
         model = response_field(response, "model") or params["model"]
+
+        def commit(record, snapshot):
+            journal.record_completion(
+                scope,
+                fingerprint,
+                response,
+                model=model,
+                source=self.name,
+                usage=asdict(
+                    HarnessUsage(
+                        record.prompt_tokens,
+                        record.completion_tokens,
+                        record.total_tokens,
+                        record.cached_prompt_tokens,
+                        record.cost_usd,
+                        model,
+                    )
+                ),
+                usage_snapshot=snapshot,
+            )
+
         if tracker is not None:
             record = tracker.record_response(
                 response,
@@ -91,6 +126,7 @@ class BuiltinHarness(HarnessAdapter):
                 source=self.name,
                 messages=messages,
                 api_base=params.get("api_base"),
+                commit=commit if journal is not None else None,
             )
             usage = HarnessUsage(
                 record.prompt_tokens,
@@ -113,6 +149,15 @@ class BuiltinHarness(HarnessAdapter):
                 api_base=params.get("api_base"),
             )
             usage = HarnessUsage(prompt, completion_tokens, total, cached, cost, model)
+            if journal is not None:
+                journal.record_completion(
+                    scope,
+                    fingerprint,
+                    response,
+                    model=model,
+                    source=self.name,
+                    usage=asdict(usage),
+                )
         return self._completion_result(response, usage)
 
     def _run_with_prompt(self, task: HarnessTask) -> HarnessResult:
@@ -162,6 +207,8 @@ class BuiltinHarness(HarnessAdapter):
                 emit("error", str(error), exit_code=1)
             finally:
                 raise error
+        except CheckpointError:
+            raise
         except Exception as error:
             result = HarnessResult(
                 self.name, "failed", "", exit_code=1, metadata={"error": str(error)}

@@ -42,6 +42,7 @@ from research_agent.response_utils import (
 )
 from research_agent.constant import NOT_SUPPORT_SENDER, MUST_ADD_USER, NOT_SUPPORT_FN_CALL, NOT_USE_FN_CALL
 from research_agent.llm_config import build_completion_kwargs
+from research_agent.checkpoints import CheckpointError, get_active_journal
 from research_agent.token_budget import BudgetExceededError, TokenBudgetTracker, get_active_tracker
 from research_agent.inno.fn_call_converter import convert_tools_to_description, convert_non_fncall_messages_to_fncall_messages, SYSTEM_PROMPT_SUFFIX_TEMPLATE, convert_fn_messages_to_non_fn_messages, interleave_user_into_messages
 from research_agent.inno.memory.utils import encode_string_by_tiktoken, decode_tokens_by_tiktoken
@@ -63,7 +64,7 @@ def should_retry_error(retry_state: RetryCallState):
         return False
         
     exception = retry_state.outcome.exception()
-    if exception is None or isinstance(exception, BudgetExceededError):
+    if exception is None or isinstance(exception, (BudgetExceededError, CheckpointError)):
         return False
         
     print(f"Caught exception: {type(exception).__name__} - {str(exception)}")
@@ -156,12 +157,24 @@ class MetaChain:
     def _resolve_tracker(self) -> TokenBudgetTracker | None:
         return self.usage_tracker if self.usage_tracker is not None else get_active_tracker()
 
-    def _record_completion(self, tracker, response, agent, params):
+    def _record_completion(self, tracker, response, agent, params, journal=None, fingerprint=""):
+        def commit(record=None, snapshot=None):
+            journal.record_completion(
+                "metachain", fingerprint, response, model=params["model"], source=agent.name,
+                usage=vars(record) if record is not None else response_field(response, "usage"),
+                usage_snapshot=snapshot,
+            )
+
+        if tracker is None:
+            if journal is not None:
+                commit()
+            return
         tracker.record_response(
             response, model=params["model"], source=agent.name, messages=params["messages"],
             api_base=params.get("api_base"),
             log_call=lambda line: self.logger.info(line, title="Token Usage", color="cyan"),
             log_warning=lambda line: self.logger.info(line, title="Budget Warning", color="yellow"),
+            commit=commit if journal is not None else None,
         )
 
     def get_chat_completion(
@@ -214,11 +227,17 @@ class MetaChain:
 
         create_params = build_completion_kwargs(create_model, extra_kwargs=create_params)
         tracker = self._resolve_tracker()
+        journal = get_active_journal() if not stream else None
+        fingerprint = journal.fingerprint(create_params) if journal is not None else ""
+        if journal is not None:
+            replay = journal.next_replay("metachain", fingerprint)
+            if replay is not None:
+                return replay
         if tracker is not None:
             tracker.check_budget()
         response = completion(**create_params)
-        if tracker is not None and not stream and not isawaitable(response):
-            self._record_completion(tracker, response, agent, create_params)
+        if (tracker is not None or journal is not None) and not stream and not isawaitable(response):
+            self._record_completion(tracker, response, agent, create_params, journal, fingerprint)
         return response
 
     def handle_function_result(self, result, debug) -> Result:
@@ -277,7 +296,7 @@ class MetaChain:
                 if __CTX_VARS_NAME__ in func.__code__.co_varnames:
                     args = {**args, __CTX_VARS_NAME__: context_variables}
                 raw_result = func(**args)
-            except BudgetExceededError:
+            except (BudgetExceededError, CheckpointError):
                 raise
             except Exception as e:
                 self.logger.info(f"[Tool Call Error] The execution of tool {name} failed. Error: {e}", title="Tool Call Error", color="red")
@@ -483,11 +502,15 @@ class MetaChain:
             create_params.pop("tool_choice", None)
             create_params["messages"] = messages
         tracker = self._resolve_tracker()
-        if tracker is not None:
-            tracker.check_budget()
-        completion_response = await resolve_completion(acompletion(**create_params))
-        if tracker is not None and not stream:
-            self._record_completion(tracker, completion_response, agent, create_params)
+        journal = get_active_journal() if not stream else None
+        fingerprint = journal.fingerprint(create_params) if journal is not None else ""
+        completion_response = journal.next_replay("metachain", fingerprint) if journal is not None else None
+        if completion_response is None:
+            if tracker is not None:
+                tracker.check_budget()
+            completion_response = await resolve_completion(acompletion(**create_params))
+            if (tracker is not None or journal is not None) and not stream:
+                self._record_completion(tracker, completion_response, agent, create_params, journal, fingerprint)
         if emulate_tool_calls:
             choice = first_completion_choice(completion_response)
             message = response_field(choice, "message")
@@ -495,13 +518,18 @@ class MetaChain:
                 return completion_response
             last_message = [{"role": "assistant", "content": response_field(message, "content")}]
             converted_message, = convert_non_fncall_messages_to_fncall_messages(last_message, tools)
-            if isinstance(choice, dict):
+            if isinstance(choice, dict) and journal is None:
                 choice["message"] = converted_message
             else:
-                choice.message = litellmMessage(
+                # Build the same message shape from fresh objects and replayed dictionaries.
+                message = litellmMessage(
                     content=converted_message["content"], role="assistant",
                     tool_calls=[ChatCompletionMessageToolCall(**call) for call in message_tool_calls(converted_message)],
                 )
+                if isinstance(choice, dict):
+                    choice["message"] = message
+                else:
+                    choice.message = message
         return completion_response
 
     async def try_completion_with_truncation(self, agent, history, context_variables, model_override, stream, debug):
@@ -583,6 +611,8 @@ class MetaChain:
                 )
                 choice = first_completion_choice(completion_response)
                 message = response_field(choice, "message")
+            except CheckpointError:
+                raise
             except BudgetExceededError as error:
                 self.logger.info(str(error), title="Budget Exceeded", color="red")
                 raise
@@ -614,6 +644,8 @@ class MetaChain:
                     partial_response = self.handle_tool_calls(
                         tool_calls, active_agent.functions, context_variables, debug, handle_mm_func=active_agent.handle_mm_func
                     )
+                except CheckpointError:
+                    raise
                 except BudgetExceededError as error:
                     self.logger.info(str(error), title="Budget Exceeded", color="red")
                     raise

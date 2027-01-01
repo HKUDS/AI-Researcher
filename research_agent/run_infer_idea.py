@@ -551,7 +551,9 @@ def _run_flow(args, references, *, tracker):
         references = "\n".join(paper["reference"] for paper in eval_instance["source_papers"])
     instance_id = eval_instance["instance_id"] + "_idea"
     model_path = args.model.replace("/", "__").replace(":", "_")
-    local_root = os.path.join(os.getcwd(),"workplace_paper" , f"task_{instance_id}" + "_" + model_path,  args.workplace_name)
+    local_root = getattr(args, "checkpoint_workplace", None) or os.path.join(
+        os.getcwd(), "workplace_paper", f"task_{instance_id}_{model_path}", args.workplace_name
+    )
     container_name = sanitize_container_name(f"{args.container_name}_{instance_id}_{model_path}")
     os.makedirs(local_root, exist_ok=True)
     env_config = DockerConfig(container_name = container_name, 
