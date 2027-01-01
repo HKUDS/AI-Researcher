@@ -217,13 +217,26 @@ def _run_mode(input, reference, mode, log_path, saved_request=None):
             return _run_builtin(args, input, reference, mode)
         case mode if mode == PAPER_MODE:
             os.chdir(PROJECT_DIR)
+            args = get_paper_selection(os.environ)
+            requested_harness = resolve_harness_name()
+            effective_harness = resolve_research_harness(requested_harness)
+            if effective_harness != DEFAULT_HARNESS:
+                return _run_external_paper(
+                    args.research_field,
+                    args.instance_id,
+                    requested_harness,
+                    log_path=log_path,
+                )
+
             from paper_agent import writing
 
-            args = get_paper_selection(os.environ)
             with _paper_logging(log_path):
-                return asyncio.run(
+                pdf = asyncio.run(
                     writing.writing(args.research_field, args.instance_id)
                 )
+            if isinstance(pdf, (str, Path)):
+                global_state.LAST_PAPER_PDF = str(pdf)
+            return pdf
         case _:
             raise ValueError(f"Unsupported research mode {mode!r}.")
 
@@ -373,4 +386,85 @@ def _run_external(args, instance_id, idea, references, mode, log_path, harness,
         stage = result.metadata["failed_stage"]
         detail = result.metadata["error"]
         raise RuntimeError(f"{result.harness} failed during the {stage} stage: {detail}")
+    if _env_truthy("RUN_GENERATE_PAPER"):
+        paper_pdf = _run_external_paper(
+            args.category,
+            instance_id,
+            harness,
+            log_path=log_path,
+            workspace_override=Path(result.workplace),
+        )
+        return f"{result.final_output}\n\nPaper PDF: {paper_pdf}" if result.final_output else f"Paper PDF: {paper_pdf}"
     return result.final_output
+
+
+def _env_truthy(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _run_external_paper(
+    category: str,
+    instance_id: str,
+    harness: str,
+    *,
+    log_path=None,
+    workspace_override: Path | None = None,
+) -> Path:
+    from paper_agent.harness_paper import (
+        PaperGenerationRequest,
+        generate_paper_with_harness,
+        parse_repair_attempts,
+        resolve_paper_workspace,
+    )
+
+    options = harness_workflow_options(os.environ)
+    local_root_raw = os.getenv("LOCAL_ROOT", "").strip()
+    local_root = Path(local_root_raw).expanduser().resolve() if local_root_raw else None
+    workspace_raw = os.getenv("PAPER_WORKSPACE", "").strip()
+    checkpoint_dir_raw = os.getenv("CHECKPOINT_DIR", "").strip()
+    run_id = os.getenv("PAPER_RUN_ID", "").strip() or None
+    workspace = resolve_paper_workspace(
+        workspace=workspace_override or (Path(workspace_raw) if workspace_raw else None),
+        run_id=run_id if workspace_override is None else None,
+        checkpoint_dir=Path(checkpoint_dir_raw) if checkpoint_dir_raw else None,
+        category=category,
+        instance_id=instance_id,
+        local_root=local_root,
+        project_root=PROJECT_DIR,
+    )
+    output_dir_raw = os.getenv("PAPER_OUTPUT_DIR", "").strip()
+    output_dir = (
+        Path(output_dir_raw).expanduser().resolve()
+        if output_dir_raw
+        else (workspace / "paper").resolve()
+    )
+    publish_pdf_path = None
+    if not output_dir_raw and not local_root_raw:
+        publish_pdf_path = (
+            PROJECT_DIR
+            / category
+            / "target_sections"
+            / "_".join(instance_id.lower().split())
+            / "iclr2025_conference.pdf"
+        )
+    max_repairs = parse_repair_attempts(os.getenv("PAPER_MAX_REPAIR_ATTEMPTS"))
+    request = PaperGenerationRequest(
+        workspace=workspace,
+        output_dir=output_dir,
+        harness=harness,
+        category=category,
+        instance_id=instance_id,
+        max_repair_attempts=max_repairs,
+        attach_mcp=options["attach_mcp"],
+        allow_mcp_exec=options["allow_mcp_exec"],
+        extra_skill_dirs=options["extra_skill_dirs"],
+        log_path=Path(log_path) if log_path is not None else None,
+        publish_pdf_path=publish_pdf_path,
+    )
+    result = generate_paper_with_harness(request)
+    if not result.ok:
+        detail = result.metadata.get("error") or result.compile_step or "LaTeX compilation failed"
+        raise RuntimeError(f"{result.harness} paper generation failed: {detail}")
+    assert result.pdf_path is not None
+    global_state.LAST_PAPER_PDF = result.pdf_path
+    return Path(result.pdf_path)
