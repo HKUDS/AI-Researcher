@@ -133,3 +133,24 @@ def test_gradio_reports_validation_without_starting_a_run(web, monkeypatch):
     assert "status-error" in updates[-1][0]
     assert "A research idea is required" in updates[-1][0]
     log_reader.assert_not_called()
+
+
+def test_parse_logs_incrementally_streams_external_harness_lines(web):
+    parse = web["parse_logs_incrementally"]
+    lines = [
+        "[codex] survey started.",
+        "[codex] survey completed. Output: stages/survey.md",
+    ]
+    messages, consumed = parse(lines, [])
+    assert consumed == 2
+    assert messages == [
+        {"role": "assistant", "content": "**[codex]** survey started."},
+        {
+            "role": "assistant",
+            "content": "**[codex]** survey completed. Output: stages/survey.md",
+        },
+    ]
+    more, consumed_next = parse(["[codex] Research workflow completed."], messages, final=True)
+    assert consumed_next == 1
+    assert len(more) == 3
+    assert web["is_api_related"]("LOCAL_ROOT")

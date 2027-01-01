@@ -48,6 +48,7 @@ RUN_BUTTON_LOCK = threading.Lock()
 ENV_LOCK = threading.RLock()
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 LOG_TITLE = re.compile(r"\*{2,} (.+?) \*{2,}")
+HARNESS_LOG = re.compile(r"^\[([a-z0-9_-]+)\] (.+)$")
 TOOL_RESULTS = {
     "execute_command",
     "run_python",
@@ -80,6 +81,7 @@ ENV_GUIDES = {
     "TAVILY_API_KEY": "https://app.tavily.com/",
     "SERPER_API_KEY": "https://serper.dev/api-key",
     "EXECUTION_MODE": "docker, local, or auto. Local runs research code directly on the host.",
+    "LOCAL_ROOT": "Optional root directory for local and external-harness workspaces.",
     "MAX_TOKENS_BUDGET": "Maximum cumulative chat tokens per run. Empty or 0 disables the limit.",
     "MAX_COST_USD": "Maximum estimated chat cost in USD per run. Empty or 0 disables the limit.",
     "OPENAI_API_KEY": "https://platform.openai.com/api-keys",
@@ -381,20 +383,35 @@ def _log_message(title, lines):
 def parse_logs_incrementally(lines, messages, *, final=False):
     """Return complete log entries and the number of lines that can be consumed."""
     messages = list(messages)
-    section_start = len(lines)
+    section_start = None
     title = None
+    consumed = 0
     for index, line in enumerate(lines):
-        if match := LOG_TITLE.fullmatch(line.rstrip()):
-            if title and (
-                message := _log_message(title, lines[section_start + 1 : index])
+        stripped = line.rstrip()
+        if match := LOG_TITLE.fullmatch(stripped):
+            if (
+                title
+                and section_start is not None
+                and (message := _log_message(title, lines[section_start + 1 : index]))
             ):
                 messages.append(message)
             section_start, title = index, match[1]
+            consumed = index
+        elif title is None:
+            if match := HARNESS_LOG.fullmatch(stripped):
+                messages.append(
+                    {"role": "assistant", "content": f"**[{match[1]}]** {match[2]}"}
+                )
+            consumed = index + 1
     if final:
-        if title and (message := _log_message(title, lines[section_start + 1 :])):
+        if (
+            title
+            and section_start is not None
+            and (message := _log_message(title, lines[section_start + 1 :]))
+        ):
             messages.append(message)
         return messages, len(lines)
-    return messages, section_start
+    return messages, section_start if title is not None else consumed
 
 
 def get_latest_logs(state, offset, *, path, mode, final=False):

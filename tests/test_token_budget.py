@@ -468,3 +468,32 @@ def test_auxiliary_completions_obey_budget(monkeypatch, source, relative_path):
             tool(*args)
     assert complete.call_count == 2
     assert tracker.snapshot()["by_source"][source]["calls"] == 2
+
+
+def test_unpriced_model_warns_under_cost_budget():
+    warned = Mock()
+    tracker = TokenBudgetTracker(
+        BudgetConfig(max_cost_usd=2.0, log_each_call=False),
+        on_warning=warned,
+        env={},
+    )
+    tracker.record_usage(
+        model="unpriced-custom-model",
+        source="codex",
+        prompt_tokens=100,
+        completion_tokens=50,
+        total_tokens=150,
+    )
+    tracker.record_usage(
+        model="unpriced-custom-model",
+        source="codex",
+        prompt_tokens=100,
+        completion_tokens=50,
+        total_tokens=150,
+    )
+    assert warned.call_count == 1
+    assert "unpriced model 'unpriced-custom-model'" in warned.call_args.args[0]
+    assert "MODEL_COST_PER_1M_INPUT" in warned.call_args.args[0]
+    status = tracker.format_status_bar()
+    assert "Cost: $0.0000 (2 unpriced)" in status
+    assert "Cost budget: $2.0000 (0% used; unpriced calls excluded)" in status

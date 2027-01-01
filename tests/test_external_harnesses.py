@@ -153,17 +153,20 @@ def test_command_and_prompt(adapter, fake_cli, tmp_path):
         assert record["stdin"] == "Study"
     elif adapter is CodexCliHarness:
         args = record["args"]
-        assert args[:7] == [
+        assert args[:10] == [
             "exec",
             "resume",
             "resume-me",
             "--json",
+            "--skip-git-repo-check",
             "-m",
             "example-model",
             "-c",
+            'approvals_reviewer="auto_review"',
+            "-c",
         ]
-        assert tomllib.loads(args[7]) == {"mcp_servers": expected_servers}
-        assert args[8:] == ["--extra", "two words", "-"]
+        assert tomllib.loads(args[10]) == {"mcp_servers": expected_servers}
+        assert args[11:] == ["--extra", "two words", "-"]
         assert record["stdin"] == composed + "\n\nStudy"
         fresh_argv, _ = harness.build_command(
             HarnessTask("Study"),
@@ -171,13 +174,18 @@ def test_command_and_prompt(adapter, fake_cli, tmp_path):
             working_dir=workspace,
             mcp_config_path=None,
         )
-        assert fresh_argv[1:7] == [
+        assert fresh_argv[1:12] == [
             "exec",
             "--json",
+            "--skip-git-repo-check",
             "-m",
             "example-model",
             "-C",
             str(workspace),
+            "-s",
+            "workspace-write",
+            "-c",
+            'approvals_reviewer="auto_review"',
         ]
     elif adapter is PiAgentHarness:
         assert record["args"] == [
@@ -755,3 +763,68 @@ def test_cli_lists_registered_adapters_and_validates_workflow(
     assert plan["harness"] == "auto" and plan["effective_harness"] == "codex"
     assert cli.cli(["run", "--harness", "pi"]) == 2
     assert "Install Pi Coding Agent" in capsys.readouterr().err
+
+
+def test_codex_extra_args_override_sandbox_and_approval_defaults(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    cases = [
+        (("--skip-git-repo-check", "-s", "read-only"), False, True),
+        (("--sandbox=danger-full-access", "-a", "never"), False, False),
+        (("--approve-for-me",), False, False),
+        (("--dangerously-bypass-approvals-and-sandbox",), False, False),
+        (("-c", 'sandbox_mode="read-only"', "-c", 'approvals_reviewer="user"'), False, False),
+        (("--config=approval_policy=\"on-request\"",), True, False),
+    ]
+    for extra_args, expect_sandbox, expect_reviewer in cases:
+        harness = CodexCliHarness(HarnessConfig(extra_args=extra_args))
+        argv, _ = harness.build_command(
+            HarnessTask("Study"),
+            binary="/bin/codex",
+            working_dir=work,
+            mcp_config_path=None,
+        )
+        assert argv.count("--skip-git-repo-check") == 1
+        assert ("workspace-write" in argv) is expect_sandbox
+        assert ('approvals_reviewer="auto_review"' in argv) is expect_reviewer
+
+
+def test_codex_parses_tool_call_items_and_prefers_final_answer_phase(fake_cli, tmp_path):
+    stream = [
+        {"type": "thread.started", "thread_id": "t-1"},
+        {"type": "item.started", "item": {"id": "item_0", "type": "tool_call", "tool": "exec"}},
+        {"type": "item.completed", "item": {"id": "item_0", "type": "tool_call", "tool": "exec"}},
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "phase": "commentary", "text": "Working..."},
+        },
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "phase": "final_answer", "text": "Final report"},
+        },
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "phase": "commentary", "text": "Trailing note"},
+        },
+        {"type": "turn.completed", "usage": {"input_tokens": 4, "output_tokens": 2}},
+    ]
+    binary = fake_cli(
+        "codex",
+        f"""
+        import json, sys
+        sys.stdin.read()
+        for event in {stream!r}:
+            print(json.dumps(event), flush=True)
+        """,
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    result = CodexCliHarness(HarnessConfig(binary=str(binary))).run_task(
+        HarnessTask("Study", working_dir=work)
+    )
+    assert result.ok
+    assert result.output_text == "Final report"
+    assert [e.kind for e in result.events if e.kind in ("tool_call", "tool_result")] == [
+        "tool_call",
+        "tool_result",
+    ]

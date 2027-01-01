@@ -20,13 +20,17 @@ class McpToolSpec:
     description: str
     input_schema: dict[str, Any]
     handler: Callable[[Mapping[str, Any]], Any]
+    annotations: dict[str, bool] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "inputSchema": self.input_schema,
         }
+        if self.annotations is not None:
+            payload["annotations"] = dict(self.annotations)
+        return payload
 
 
 class ScientificToolRegistry(Mapping[str, McpToolSpec]):
@@ -53,6 +57,10 @@ def _tool(
     description: str,
     *,
     required: Sequence[str] = (),
+    read_only: bool = True,
+    destructive: bool = False,
+    idempotent: bool = True,
+    open_world: bool = False,
     **properties: str,
 ) -> McpToolSpec:
     return McpToolSpec(
@@ -65,6 +73,12 @@ def _tool(
             "additionalProperties": False,
         },
         handler=handler,
+        annotations={
+            "readOnlyHint": read_only,
+            "destructiveHint": destructive,
+            "idempotentHint": idempotent,
+            "openWorldHint": open_world,
+        },
     )
 
 
@@ -196,6 +210,7 @@ def create_scientific_tools(
             scientific_search,
             "Search web and academic sources using the configured provider chain.",
             required=("query",),
+            open_world=True,
             query="string",
             provider="string",
             max_results="integer",
@@ -204,6 +219,7 @@ def create_scientific_tools(
             arxiv_paper_search,
             "Search arXiv or use the academic provider chain.",
             required=("query",),
+            open_world=True,
             query="string",
             provider="string",
             max_results="integer",
@@ -273,6 +289,10 @@ def create_scientific_tools(
                 run_sandbox_command,
                 "Run a trusted host shell command with the workspace as its working directory.",
                 required=("command",),
+                read_only=False,
+                destructive=True,
+                idempotent=False,
+                open_world=True,
                 command="string",
                 timeout="integer",
             )

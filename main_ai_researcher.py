@@ -275,9 +275,14 @@ def _run_checkpointed_builtin(args, instance_id, idea, references, mode, checkpo
         **request,
         "benchmark": instance,
     })
+    local_root = os.getenv("LOCAL_ROOT", "").strip()
+    root = (
+        Path(local_root).expanduser().resolve()
+        if local_root
+        else (PROJECT_DIR / "research_agent" / "workplace_paper").resolve()
+    )
     workplace = (
-        PROJECT_DIR / "research_agent" / "workplace_paper" / "checkpoints"
-        / args.category / instance_id / f"run-{os.urandom(8).hex()}"
+        root / "checkpoints" / args.category / instance_id / f"run-{os.urandom(8).hex()}"
     )
     with store.run_lease(
         run_id, fingerprint, request=request, workplace=workplace, resume=resume,
@@ -326,7 +331,12 @@ def _run_external(args, instance_id, idea, references, mode, log_path, harness,
         reuse_session = saved_request["reuse_session"]
     pipeline_stages(mode, options["stages"])
     execution_mode = resolve_execution_mode(os.getenv("EXECUTION_MODE", "").strip() or "local")
-    root = PROJECT_DIR / "research_agent" / "workplace_paper"
+    local_root = os.getenv("LOCAL_ROOT", "").strip()
+    root = (
+        Path(local_root).expanduser().resolve()
+        if local_root
+        else (PROJECT_DIR / "research_agent" / "workplace_paper").resolve()
+    )
     workplace = root
     if not checkpoint.get("resume"):
         workplace_name = os.getenv("WORKPLACE_NAME") or args.workplace_name
@@ -336,7 +346,7 @@ def _run_external(args, instance_id, idea, references, mode, log_path, harness,
             raise ValueError("WORKPLACE_NAME must be a simple name without path separators.") from None
         parent = (root / "harness" / args.category / instance_id / workplace_name).resolve()
         if not parent.is_relative_to(root):
-            raise ValueError("The harness workspace must be inside research_agent/workplace_paper.")
+            raise ValueError("The harness workspace must stay inside the workspace root.")
         if checkpoint:
             workplace = parent / f"run-{os.urandom(8).hex()}"
         else:

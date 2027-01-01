@@ -339,7 +339,10 @@ def _format_caps(summary: Mapping[str, Any], *, show_amount: bool) -> str:
         if (limit := summary[key]) is not None:
             amount = f"{_format_amount(limit_type, limit)} " if show_amount else ""
             ratio = summary[f"{limit_type}_utilization"]
-            parts.append(f"{_budget_name(limit_type)} budget: {amount}({ratio:.0%} used)")
+            suffix = ""
+            if limit_type == "cost_usd" and summary.get("unpriced_calls"):
+                suffix = "; unpriced calls excluded"
+            parts.append(f"{_budget_name(limit_type)} budget: {amount}({ratio:.0%} used{suffix})")
     return "".join(f" | {part}" for part in parts)
 
 
@@ -515,6 +518,16 @@ class TokenBudgetTracker:
                         f"{_budget_name(limit_type)} budget at {current / limit:.0%} "
                         f"({_format_amount(limit_type, current)} of {_format_amount(limit_type, limit)})."
                     )
+            if (
+                self.config.max_cost_usd is not None
+                and record.cost_usd is None
+                and "unpriced_cost" not in self._warned
+            ):
+                self._warned.add("unpriced_cost")
+                warnings.append(
+                    f"Cost budget cannot account for unpriced model '{record.model}'; "
+                    "set MODEL_COST_PER_1M_INPUT and MODEL_COST_PER_1M_OUTPUT or MAX_TOKENS_BUDGET."
+                )
             error = self._budget_error()
             if self.report_path and self.report_path.suffix.lower() == ".jsonl":
                 try:
@@ -605,7 +618,7 @@ class TokenBudgetTracker:
             self._by_model: dict[str, _Totals] = {}
             self._by_source: dict[str, _Totals] = {}
             self._records: list[UsageRecord] = []
-            self._warned: set[LimitType] = set()
+            self._warned: set[str] = set()
 
 
 _ACTIVE_TRACKER: ContextVar[TokenBudgetTracker | None] = ContextVar("active_usage_tracker", default=None)
