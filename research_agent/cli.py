@@ -12,6 +12,13 @@ from contextlib import contextmanager
 from importlib import metadata, util
 from pathlib import Path
 
+from research_agent.checkpoints import (
+    CheckpointError,
+    CheckpointNotFoundError,
+    CheckpointStore,
+    checkpoint_options,
+    validate_run_id,
+)
 from research_agent.diagnostics import credential_pattern as _credential_pattern
 from research_agent.diagnostics import redact as _redact
 from research_agent.harness import (
@@ -66,6 +73,9 @@ WORKFLOW_SETTINGS = {
     "max_tokens_budget": "MAX_TOKENS_BUDGET",
     "max_cost_usd": "MAX_COST_USD",
     "usage_report": "TOKEN_USAGE_REPORT_PATH",
+    "checkpoint_dir": "CHECKPOINT_DIR",
+    "run_id": "CHECKPOINT_RUN_ID",
+    "resume": "RESUME_RUN",
 }
 
 
@@ -315,6 +325,16 @@ def _doctor(args: argparse.Namespace) -> int:
         "extras": {package: _installed(package) for package in EXTRAS},
         "tools": _tools(TOOLS),
     }
+    if env.get("CHECKPOINT_DIR", "").strip():
+        try:
+            checkpoint = checkpoint_options(env)
+            directory = checkpoint["checkpoint_dir"]
+            report["checkpoints"] = {
+                "status": "ok", "directory": str(directory),
+                "database_exists": (directory / "checkpoints.sqlite3").is_file(),
+            }
+        except (OSError, ValueError) as error:
+            report["checkpoints"] = {"status": "error", "message": str(error)}
     print_report(
         _redact(report, credentials), as_json=args.json, title="AI-Researcher doctor"
     )
@@ -361,11 +381,15 @@ def _add_workflow_arguments(
     )
     parser.add_argument("--model", help="Set COMPLETION_MODEL for this run.")
     parser.add_argument("--provider", help="Set LLM_PROVIDER for this run.")
+    _add_budget_and_log_arguments(parser)
+    _add_dry_run_options(parser)
+
+
+def _add_budget_and_log_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-tokens-budget", help="Run token limit (0 disables it).")
     parser.add_argument("--max-cost-usd", help="Run cost limit in USD (0 disables it).")
     parser.add_argument("--usage-report", help="Write a JSON or JSONL usage report.")
     parser.add_argument("--log-path", help="Write the workflow log to this file.")
-    _add_dry_run_options(parser)
 
 
 def add_paper_arguments(parser: argparse.ArgumentParser) -> None:
@@ -377,6 +401,9 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
     from research_agent.inno.environment.local_sandbox import VALID_EXECUTION_MODES
 
     _add_workflow_arguments(parser)
+    _add_checkpoint_directory(parser)
+    parser.add_argument("--run-id", help="Name the checkpoint run (CHECKPOINT_RUN_ID).")
+    parser.add_argument("--resume", action="store_true", default=None, help="Resume the selected run.")
     parser.add_argument("--harness", help="Set AGENT_HARNESS for this run (builtin by default).")
     parser.add_argument("--stages", help="Comma-separated workflow stages for an external harness.")
     parser.add_argument("--skills-dir", help="Add a directory of workflow SKILL.md files.")
@@ -416,11 +443,11 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _workflow_plan(
-    args: argparse.Namespace,
+    args: argparse.Namespace, environment: tuple[dict[str, str], re.Pattern | None] | None = None,
 ) -> tuple[dict[str, str], re.Pattern | None, dict]:
     from research_agent.token_budget import summarize_budget_config
 
-    env, credentials = _read_environment()
+    env, credentials = _read_environment() if environment is None else environment
     for option, setting in WORKFLOW_SETTINGS.items():
         value = getattr(args, option, None)
         if value is not None:
@@ -473,12 +500,21 @@ def _run(args: argparse.Namespace) -> int:
     env, credentials, plan = _workflow_plan(args)
     mode = RUN_MODES[args.mode]
     try:
+        checkpoint = checkpoint_options(env)
         options = harness_workflow_options(env)
         specs = pipeline_stages(mode, options["stages"])
         harness = HarnessConfig.from_env(env)
         adapter = create_harness(harness.harness, config=harness, env=env)
         external = adapter.name != DEFAULT_HARNESS
         if args.dry_run:
+            if checkpoint:
+                directory = checkpoint["checkpoint_dir"]
+                plan.update({**checkpoint, "checkpoint_dir": str(directory)})
+                if checkpoint["resume"]:
+                    saved = CheckpointStore(directory, credentials=credentials, create=False).get_run(
+                        checkpoint["run_id"],
+                    )
+                    plan.update(workplace=saved["workplace"], next_stage=_next_stage(saved))
             selected = specs if external else ()
             skills = discover_skills(options["extra_skill_dirs"]) if external else ()
             plan.update(
@@ -494,7 +530,7 @@ def _run(args: argparse.Namespace) -> int:
                     for spec in selected
                 },
             )
-    except (OSError, ValueError, HarnessUnavailableError) as error:
+    except (CheckpointError, OSError, ValueError, HarnessUnavailableError) as error:
         raise CLIError(_redact(str(error), credentials)) from None
     env["AGENT_HARNESS"] = harness.harness
     idea = _read_input(args.idea, args.idea_file, "idea")
@@ -588,6 +624,8 @@ def _launch_workflow(
     log_path: str | None,
     env: Mapping[str, str],
     credentials: re.Pattern | None,
+    *,
+    saved_request: dict | None = None,
 ) -> int:
     import global_state
     from research_agent.token_budget import format_usage_status
@@ -599,7 +637,8 @@ def _launch_workflow(
         try:
             from main_ai_researcher import main_ai_researcher
 
-            output = main_ai_researcher(idea, references, mode, log_path=log_path)
+            options = {"saved_request": saved_request} if saved_request is not None else {}
+            output = main_ai_researcher(idea, references, mode, log_path=log_path, **options)
             if isinstance(output, str) and output and mode != PAPER_MODE:
                 print(_redact(output, credentials))
         except (ImportError, OSError, RuntimeError, ValueError) as error:
@@ -621,6 +660,126 @@ def run_paper(args: argparse.Namespace) -> int:
         )
         return 0
     return _launch_workflow("", "", PAPER_MODE, plan["log_path"], env, credentials)
+
+
+def _checkpoint_directory(args: argparse.Namespace, env: Mapping[str, str]) -> Path:
+    value = str(args.checkpoint_dir) if args.checkpoint_dir is not None else env.get("CHECKPOINT_DIR", "")
+    if not value.strip():
+        raise CLIError("Set --checkpoint-dir or CHECKPOINT_DIR to select a checkpoint directory.")
+    return checkpoint_options({"CHECKPOINT_DIR": value})["checkpoint_dir"]
+
+
+def _next_stage(saved: dict) -> str | None:
+    completed = {
+        stage["stage"] for stage in saved["stages"]
+        if stage["status"] == "completed" and stage["exit_code"] == 0
+    }
+    return next((stage for stage in saved["request"].get("stages", []) if stage not in completed), None)
+
+
+def _resume(args: argparse.Namespace) -> int:
+    env, credentials = _read_environment()
+    try:
+        validate_run_id(args.run_id)
+        directory = _checkpoint_directory(args, env)
+        saved = CheckpointStore(directory, credentials=credentials, create=False).get_run(args.run_id)
+        request = saved["request"]
+        env.update(
+            CATEGORY=saved["category"], INSTANCE_ID=saved["instance_id"],
+            AGENT_HARNESS=saved["harness"], TASK_LEVEL=request["task_level"],
+            EXECUTION_MODE=request["execution_mode"], CHECKPOINT_DIR=str(directory),
+            CHECKPOINT_RUN_ID=args.run_id, RESUME_RUN="true",
+        )
+        if saved["harness"] == DEFAULT_HARNESS:
+            settings = request["builtin_settings"]
+            for key in (
+                "COMPLETION_MODEL", "CHEEP_MODEL", "LLM_PROVIDER", "SEARCH_PROVIDER",
+                "WORKPLACE_NAME", "CONTAINER_NAME", "CACHE_PATH", "PORT", "MAX_ITER_TIMES",
+            ):
+                env[key] = str(settings[key])
+        else:
+            env.update(
+                HARNESS_MODEL=request["harness_model"] or "",
+                LLM_PROVIDER=request["harness_provider"] or "",
+            )
+        for field, setting in (("max_tokens", "MAX_TOKENS_BUDGET"), ("max_cost_usd", "MAX_COST_USD")):
+            if saved["usage"] is not None:
+                env.setdefault(setting, str(saved["usage"].get(field) or 0))
+        env, credentials, plan = _workflow_plan(args, (env, credentials))
+    except (CheckpointError, KeyError, OSError, ValueError) as error:
+        raise CLIError(_redact(str(error), credentials)) from None
+
+    mode = RUN_MODES.get(saved["mode"].lower(), saved["mode"])
+    if args.dry_run:
+        plan.update(
+            mode=mode, harness=saved["harness"], task_level=request["task_level"],
+            execution_mode=request["execution_mode"], stages=request["stages"],
+            workplace=saved["workplace"], next_stage=_next_stage(saved),
+            checkpoint_dir=str(directory), run_id=args.run_id, resume=True,
+            status=saved["status"], request_count=saved["request_count"],
+        )
+        print_report(_redact(plan, credentials), as_json=args.json, title="Research resume plan")
+        return 0
+    return _launch_workflow(request["idea"], request["references"], mode, plan["log_path"],
+                            env, credentials, saved_request=request)
+
+
+def _checkpoints(args: argparse.Namespace) -> int:
+    env, credentials = _read_environment()
+    command = args.checkpoint_command
+    try:
+        directory = _checkpoint_directory(args, env)
+        if hasattr(args, "run_id"):
+            validate_run_id(args.run_id)
+        store = CheckpointStore(directory, credentials=credentials, create=False)
+        match command:
+            case "list":
+                report = store.list_runs()
+            case "show":
+                report = store.get_run(args.run_id)
+            case "delete":
+                store.delete_run(args.run_id)
+                report = {"run_id": args.run_id, "deleted": True}
+            case "clean":
+                report = store.clean_runs(completed_only=not args.all)
+    except CheckpointNotFoundError as error:
+        if command not in {"list", "clean"}:
+            raise CLIError(_redact(str(error), credentials)) from None
+        report = []
+    except (CheckpointError, OSError, ValueError) as error:
+        raise CLIError(_redact(str(error), credentials)) from None
+
+    report = _redact(report, credentials, keys=True)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif command == "list":
+        for run in report:
+            print(f"{run['run_id']}  {run['status']}  {run['completed_stages']}/{run['total_stages']} stages")
+    elif command == "clean":
+        for run_id in report:
+            print(run_id)
+    else:
+        print_report(report, as_json=False, title="Research checkpoint")
+    return 0
+
+
+def _add_checkpoint_directory(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--checkpoint-dir", type=Path, help="Checkpoint directory (CHECKPOINT_DIR).")
+
+
+def _add_checkpoint_commands(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="checkpoint_command", required=True)
+    listing = commands.add_parser("list", help="List checkpoint runs.")
+    show = commands.add_parser("show", help="Inspect a checkpoint run.")
+    delete = commands.add_parser("delete", help="Delete an unlocked checkpoint run.")
+    clean = commands.add_parser("clean", help="Delete unlocked completed runs.")
+    clean.add_argument("--all", action="store_true", help="Include incomplete runs.")
+    for command in (show, delete):
+        command.add_argument("run_id")
+    for command in (listing, show, delete, clean):
+        _add_checkpoint_directory(command)
+        command.add_argument("--json", action="store_true", help="Print checkpoints as JSON.")
+        command.set_defaults(handler=_checkpoints)
 
 
 def _ui(args: argparse.Namespace) -> int:
@@ -795,6 +954,13 @@ def cli(argv: Sequence[str] | None = None) -> int:
     )
 
     _add_run_arguments(commands.add_parser("run", help="Run the research workflow."))
+    resume = commands.add_parser("resume", help="Resume a checkpointed research run.")
+    resume.add_argument("run_id")
+    _add_checkpoint_directory(resume)
+    _add_budget_and_log_arguments(resume)
+    _add_dry_run_options(resume)
+    resume.set_defaults(handler=_resume)
+    _add_checkpoint_commands(commands.add_parser("checkpoints", help="Inspect and manage research checkpoints."))
     add_paper_arguments(
         commands.add_parser("paper", help="Generate a paper from research output.")
     )
