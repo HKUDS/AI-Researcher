@@ -9,6 +9,12 @@ DEFAULT_INSTANCE_ID = "one_layer_vq"
 DETAILED_IDEA_MODE = "Detailed Idea Description"
 REFERENCE_IDEA_MODE = "Reference-Based Ideation"
 PAPER_MODE = "Paper Generation Agent"
+RUN_MODES = {
+    "plan": DETAILED_IDEA_MODE,
+    "idea": REFERENCE_IDEA_MODE,
+    "detailed": DETAILED_IDEA_MODE,
+    "reference": REFERENCE_IDEA_MODE,
+}
 
 
 def validate_selection(*values: str) -> None:

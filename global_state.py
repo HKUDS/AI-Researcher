@@ -7,6 +7,7 @@ RUN_LOCK = Lock()
 ACTIVE_USAGE_TRACKER = None
 LAST_USAGE_SUMMARY = None
 LAST_PAPER_PDF = None
+PAPER_FALLBACK_AVAILABLE = True
 PRINT_USAGE_SUMMARY = ContextVar("print_usage_summary", default=True)
 INTERACTIVE_CACHE = ContextVar("interactive_cache", default=True)
 
