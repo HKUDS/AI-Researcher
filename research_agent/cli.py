@@ -17,6 +17,7 @@ from research_agent.checkpoints import (
     CheckpointNotFoundError,
     CheckpointStore,
     checkpoint_options,
+    checkpoint_resume_overrides,
     validate_run_id,
 )
 from research_agent.diagnostics import credential_pattern as _credential_pattern
@@ -37,6 +38,7 @@ from research_agent.workflow_config import (
     DETAILED_IDEA_MODE,
     PAPER_MODE,
     REFERENCE_IDEA_MODE,
+    RUN_MODES,
     harness_workflow_options,
     validate_selection,
 )
@@ -46,12 +48,6 @@ EXTRAS = ("gradio", "playwright", "chromadb", "matplotlib", "litellm", "openai")
 TOOLS = ("git", "docker", "pdflatex", "bibtex", "uv")
 LATEX_TOOLS = ("pdflatex", "bibtex")
 TASK_LEVELS = ("task1", "task2")
-RUN_MODES = {
-    "plan": DETAILED_IDEA_MODE,
-    "idea": REFERENCE_IDEA_MODE,
-    "detailed": DETAILED_IDEA_MODE,
-    "reference": REFERENCE_IDEA_MODE,
-}
 WORKFLOW_SETTINGS = {
     "harness": "AGENT_HARNESS",
     "stages": "HARNESS_STAGES",
@@ -787,27 +783,7 @@ def _resume(args: argparse.Namespace) -> int:
         directory = _checkpoint_directory(args, env)
         saved = CheckpointStore(directory, credentials=credentials, create=False).get_run(args.run_id)
         request = saved["request"]
-        env.update(
-            CATEGORY=saved["category"], INSTANCE_ID=saved["instance_id"],
-            AGENT_HARNESS=saved["harness"], TASK_LEVEL=request["task_level"],
-            EXECUTION_MODE=request["execution_mode"], CHECKPOINT_DIR=str(directory),
-            CHECKPOINT_RUN_ID=args.run_id, RESUME_RUN="true",
-        )
-        if saved["harness"] == DEFAULT_HARNESS:
-            settings = request["builtin_settings"]
-            for key in (
-                "COMPLETION_MODEL", "CHEEP_MODEL", "LLM_PROVIDER", "SEARCH_PROVIDER",
-                "WORKPLACE_NAME", "CONTAINER_NAME", "CACHE_PATH", "PORT", "MAX_ITER_TIMES",
-            ):
-                env[key] = str(settings[key])
-        else:
-            env.update(
-                HARNESS_MODEL=request["harness_model"] or "",
-                LLM_PROVIDER=request["harness_provider"] or "",
-            )
-        for field, setting in (("max_tokens", "MAX_TOKENS_BUDGET"), ("max_cost_usd", "MAX_COST_USD")):
-            if saved["usage"] is not None:
-                env.setdefault(setting, str(saved["usage"].get(field) or 0))
+        env.update(checkpoint_resume_overrides(saved, directory, env))
         env, credentials, plan = _workflow_plan(args, (env, credentials))
     except (CheckpointError, KeyError, OSError, ValueError) as error:
         raise CLIError(_redact(str(error), credentials)) from None

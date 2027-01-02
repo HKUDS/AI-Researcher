@@ -13,6 +13,7 @@ import global_state
 import main_ai_researcher as launcher
 import paper_agent
 import research_agent
+from research_agent.checkpoints import CheckpointStore
 from research_agent.token_budget import get_active_tracker
 
 gr = pytest.importorskip("gradio")
@@ -53,10 +54,13 @@ def ui(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GRADIO_ANALYTICS_ENABLED", "False")
     monkeypatch.setattr(web, "PROJECT_DIR", project)
+    monkeypatch.setattr(web, "LAUNCH_DIR", tmp_path)
     monkeypatch.setattr(web, "ENV_FILE", project / ".env")
     monkeypatch.setattr(web, "LOG_DIR", project / "logs" / "webui")
     monkeypatch.setattr(web, "LOG_FILE", None)
     monkeypatch.setattr(web, "PAPER_LOG", None)
+    monkeypatch.setattr(global_state, "LAST_PAPER_PDF", None)
+    monkeypatch.setattr(global_state, "PAPER_FALLBACK_AVAILABLE", True)
     monkeypatch.setattr(launcher, "PROJECT_DIR", project)
     monkeypatch.setattr(launcher, "ENV_FILE", web.ENV_FILE)
     for key in (
@@ -68,6 +72,15 @@ def ui(monkeypatch, tmp_path):
         "MAX_COST_USD",
         "TOKEN_USAGE_REPORT_PATH",
         "TOKEN_USAGE_LOG",
+        "AGENT_HARNESS",
+        "HARNESS",
+        "HARNESS_BIN",
+        "HARNESS_ARGS",
+        "HARNESS_STAGES",
+        "HARNESS_ATTACH_MCP",
+        "HARNESS_MCP_ALLOW_EXEC",
+        "CHECKPOINT_DIR",
+        "LOCAL_ROOT",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -75,7 +88,7 @@ def ui(monkeypatch, tmp_path):
     assert not web.ENV_FILE.exists()
     app.allowed_paths, app.blocked_paths = web.file_access_paths()
 
-    with TestClient(App.create_app(app)) as client:
+    with TestClient(App.create_app(app, app_kwargs=web._download_app_options())) as client:
         yield app, client
 
 
@@ -96,6 +109,7 @@ def test_routes_components_and_examples(ui):
     assert {c["props"]["label"] for c in components if c["type"] == "tabitem"} == {
         "Conversation Record",
         "Environment Variable Management",
+        "Harnesses & Checkpoints",
     }
     assert (
         next(c for c in components if c["type"] == "chatbot")["props"]["type"]
@@ -223,6 +237,151 @@ def test_log_and_pdf_downloads_use_real_file_routes(ui):
         assert client.get(file["url"]).content == contents
         assert client.get(f"/gradio_api/file={path}").content == contents
     assert client.get(f"/gradio_api/file={web.ENV_FILE}").status_code == 403
+
+    harness_pdf = (
+        web.PROJECT_DIR / "research_agent" / "workplace_paper" / "paper" / "paper.pdf"
+    )
+    harness_pdf.parent.mkdir(parents=True)
+    harness_pdf.write_bytes(b"%PDF-1.7\nHarness paper")
+    global_state.LAST_PAPER_PDF = str(harness_pdf)
+    response = call(client, "return_paper_file")
+    assert response.status_code == 200
+    download = client.get(response.json()["data"][0]["url"])
+    assert download.status_code == 200
+    assert download.content.startswith(b"%PDF-1.7")
+    assert client.get(f"/gradio_api/file={harness_pdf}").status_code == 200
+
+    paper_env = web.PROJECT_DIR / "paper_agent" / ".env"
+    paper_env.parent.mkdir(exist_ok=True)
+    workspace_env = harness_pdf.parent / ".env"
+    env_variant = harness_pdf.parent / ".env.local"
+    for path in (paper_env, workspace_env, env_variant):
+        path.write_text("OPENAI_API_KEY=offline-only-secret\n")
+        assert client.get(f"/gradio_api/file={path}").status_code == 403
+    alias = workspace_env.with_name("alias.txt")
+    alias.symlink_to(workspace_env)
+    assert client.get(f"/gradio_api/file={alias}").status_code == 403
+
+
+def test_harness_and_checkpoint_endpoints_through_asgi(ui, monkeypatch):
+    _, client = ui
+    endpoint_names = {
+        "/refresh_harness_status",
+        "/apply_harness_settings",
+        "/refresh_checkpoints_table",
+        "/inspect_checkpoint_run",
+        "/delete_checkpoint_run",
+        "/resume_checkpoint_with_live_logs",
+    }
+    assert (
+        endpoint_names
+        <= client.get("/gradio_api/info").json()["named_endpoints"].keys()
+    )
+    assert client.get("/gradio_api/startup-events").status_code == 200
+    web.ENV_FILE.write_text("OPENAI_API_KEY=offline-only-secret\n")
+    response = call(client, "refresh_harness_status")
+    assert response.status_code == 200
+    table, info, *_ = response.json()["data"]
+    assert table["headers"] == web.HARNESS_HEADERS
+    assert {row[0] for row in table["data"]} == {
+        "builtin",
+        "claude-code",
+        "codex",
+        "pi",
+        "openharness",
+    }
+    assert "Effective harness: builtin" in info
+
+    response = call(
+        client, "apply_harness_settings", "auto", "survey, plan", False, False
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert "saved to .env" in data[0]
+    assert data[3:7] == ["auto", "survey,plan", False, False]
+    assert "offline-only-secret" not in response.text
+    assert dotenv_values(web.ENV_FILE)["HARNESS_STAGES"] == "survey,plan"
+    response = call(client, "apply_harness_settings", "auto", "paper", False, False)
+    assert response.status_code == 200 and "Invalid stage selection" in response.text
+
+    directory = web.PROJECT_DIR / "checkpoints"
+    response = call(client, "refresh_checkpoints_table", "")
+    assert response.status_code == 200 and "No saved checkpoints" in response.text
+    assert not directory.exists()
+    store = CheckpointStore(directory)
+    request = {
+        "mode": "plan",
+        "category": "vq",
+        "instance_id": "demo",
+        "harness": "codex",
+        "task_level": "task1",
+        "execution_mode": "local",
+        "stages": ["plan"],
+        "idea": "Saved idea",
+        "references": None,
+        "harness_model": None,
+        "harness_provider": None,
+    }
+    with store.run_lease("demo-run", "fingerprint", request=request):
+        response = call(client, "delete_checkpoint_run", "demo-run", str(directory))
+        assert (
+            response.status_code == 200
+            and "owned by an active process" in response.text
+        )
+    response = call(client, "refresh_checkpoints_table", str(directory))
+    assert response.status_code == 200
+    assert response.json()["data"][0]["data"][0][:5] == [
+        "demo-run",
+        "running",
+        "codex",
+        "vq / demo",
+        "0/1",
+    ]
+    response = call(client, "inspect_checkpoint_run", "demo-run", str(directory))
+    assert (
+        response.status_code == 200
+        and "Remaining stages** plan" in response.json()["data"][0]
+    )
+
+    def run(question, reference, mode, path, saved_request):
+        assert (question, reference, mode) == (
+            "Saved idea",
+            None,
+            launcher.DETAILED_IDEA_MODE,
+        )
+        assert saved_request == request
+        path.write_text("[codex] Resuming the plan stage.\n")
+        get_active_tracker().record_response(
+            {"usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}},
+            model="offline",
+            cost_usd=0.002,
+        )
+        return "Plan complete"
+
+    monkeypatch.setattr(launcher, "_run_mode", run)
+    endpoint = "/gradio_api/call/resume_checkpoint_with_live_logs"
+    started = client.post(endpoint, json={"data": ["demo-run", str(directory)]})
+    assert started.status_code == 200
+    response = client.get(f"{endpoint}/{started.json()['event_id']}")
+    assert (
+        response.status_code == 200
+        and "text/event-stream" in response.headers["content-type"]
+    )
+    updates = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: [")
+    ]
+    assert "Processing..." in updates[0][0]
+    assert "status-success" in updates[-1][0] and "Prompt tokens: 7" in updates[-1][0]
+    assert "**[codex]** Resuming the plan stage." in updates[-1][1][0]["content"]
+    assert not web.RUN_BUTTON_LOCK.locked()
+
+    response = call(client, "delete_checkpoint_run", "demo-run", str(directory))
+    assert (
+        response.status_code == 200 and "Deleted checkpoint demo-run" in response.text
+    )
+    assert store.list_runs() == []
 
 
 def test_run_streams_logs_usage_and_errors_through_gradio_queue(ui, monkeypatch):

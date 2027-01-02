@@ -7,10 +7,10 @@ import shutil
 import tempfile
 import threading
 from datetime import datetime
+from functools import partial
 from html import escape
 from inspect import signature
 from pathlib import Path
-from urllib.parse import quote
 
 try:
     import gradio as gr
@@ -25,6 +25,7 @@ except ModuleNotFoundError as error:
 
 import pandas as pd
 from dotenv import dotenv_values, set_key, unset_key
+from dotenv.main import DotEnv
 
 import global_state
 from main_ai_researcher import (
@@ -37,14 +38,38 @@ from main_ai_researcher import (
     main_ai_researcher,
     normalize_mode,
 )
-from research_agent.token_budget import BudgetExceededError, format_usage_status
+from research_agent.checkpoints import (
+    CheckpointError,
+    CheckpointNotFoundError,
+    CheckpointStore,
+    checkpoint_resume_overrides,
+    validate_run_id,
+)
+from research_agent.diagnostics import credential_pattern, redact
+from research_agent.harness import (
+    AUTO_HARNESS,
+    get_default_registry,
+    list_harnesses,
+    normalize_harness_name,
+    parse_stage_selection,
+    pipeline_stages,
+    summarize_harness_config,
+)
+from research_agent.token_budget import (
+    BudgetExceededError,
+    TokenBudgetTracker,
+    format_usage_status,
+)
+from research_agent.workflow_config import RUN_MODES, harness_workflow_options
 
 logger = logging.getLogger(__name__)
 LOG_DIR = PROJECT_DIR / "logs" / "webui"
+LAUNCH_DIR = Path.cwd()
 LOGO = PROJECT_DIR / "assets" / "logo.png"
 LOG_FILE = None
 PAPER_LOG = None
 RUN_BUTTON_LOCK = threading.Lock()
+LOG_POLL_SECONDS = 1
 ENV_LOCK = threading.RLock()
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 LOG_TITLE = re.compile(r"\*{2,} (.+?) \*{2,}")
@@ -58,6 +83,16 @@ TOOL_RESULTS = {
     "gen_code_tree_structure",
 }
 ENV_HEADERS = ["Variable Name", "Value", "Retrieval Guide"]
+HARNESS_HEADERS = ["Name", "Available", "Capabilities", "Detail"]
+CHECKPOINT_HEADERS = [
+    "Run ID",
+    "Status",
+    "Harness",
+    "Target",
+    "Stages",
+    "Tokens",
+    "Updated",
+]
 MASKED = "[saved credential]"
 try:
     DEFAULT_ENV_TEMPLATE = (PROJECT_DIR / ".env.template").read_text(encoding="utf-8")
@@ -137,11 +172,21 @@ def load_env_vars():
     """Read effective run settings without modifying the process environment."""
     values = {
         key: (value, ".env file")
-        for key, value in dotenv_values(init_env_file()).items()
+        for key, value in DotEnv(init_env_file(), override=False, encoding="utf-8")
+        .dict()
+        .items()
         if value is not None
     }
     values.update({key: (value, "System") for key, value in os.environ.items()})
     return values
+
+
+def _effective_env():
+    return {key: value for key, (value, _) in load_env_vars().items()}
+
+
+def _credentials(env):
+    return credential_pattern(_file_settings(), env)
 
 
 def get_env_var_value(key):
@@ -213,11 +258,15 @@ def _file_settings():
 
 def update_env_table():
     rows = []
-    for key, value in sorted(_file_settings().items()):
+    settings = _file_settings()
+    credentials = credential_pattern(settings, _effective_env())
+    for key, value in sorted(settings.items()):
         guide = get_api_guide(key)
         if guide.startswith("https://"):
             guide = f'<a href="{escape(guide)}" target="_blank" rel="noopener noreferrer">Get API key</a>'
-        rows.append([key, MASKED if value and is_credential(key) else value, guide])
+        rows.append(
+            [key, MASKED if redact(value, credentials) != value else value, guide]
+        )
     return rows
 
 
@@ -278,6 +327,7 @@ def save_env_table_changes(data, original=None):
     try:
         with ENV_LOCK:
             current = _file_settings()
+            credentials = credential_pattern(current, _effective_env())
             updates = {}
             for key, value, _ in data.itertuples(index=False, name=None):
                 name = "" if pd.isna(key) else str(key).strip()
@@ -287,7 +337,10 @@ def save_env_table_changes(data, original=None):
                 if name in updates:
                     raise ValueError(f"{name} appears more than once.")
                 value = "" if pd.isna(value) else str(value)
-                if value == MASKED and is_credential(name):
+                if value == MASKED and (
+                    is_credential(name)
+                    or redact(current.get(name), credentials) != current.get(name)
+                ):
                     if name not in current:
                         raise ValueError(f"Enter a new value for {name}.")
                     value = current[name]
@@ -320,6 +373,253 @@ def save_and_refresh_env_table(data, original):
     return status, *refresh_env_table()
 
 
+def _status_html(message, indicator):
+    return (
+        f"<span class='status-indicator status-{indicator}'></span> {escape(message)}"
+    )
+
+
+def refresh_harness_status():
+    """Report harness availability and the effective settings without running a CLI."""
+    try:
+        env = _effective_env()
+        credentials = _credentials(env)
+        checks = list_harnesses(env)
+        rows = [
+            [
+                check["name"],
+                "Yes" if check["available"] else "No",
+                ", ".join(
+                    key.replace("_", " ")
+                    for key, enabled in check["capabilities"].items()
+                    if enabled
+                ),
+                check["detail"],
+            ]
+            for check in checks
+        ]
+    except (OSError, ValueError):
+        return (
+            [],
+            _status_html(
+                "Could not read harness settings. Check your .env and shell settings.",
+                "error",
+            ),
+            None,
+            "",
+            True,
+            False,
+        )
+
+    rows = redact(rows, credentials)
+    selection = None
+    stages = redact(env.get("HARNESS_STAGES", ""), credentials)
+    attach_mcp, allow_mcp_exec = True, False
+    try:
+        summary = summarize_harness_config(env)
+        configured = summary["configured_harness"]
+        effective = summary["effective_harness"] or "Unavailable"
+        choices = (*get_default_registry().list_names(), AUTO_HARNESS)
+        selection = configured if configured in choices else None
+        binaries = ", ".join(
+            f"{name}: {Path(info['binary']).name if info['binary'] else 'not found'}"
+            for name, info in summary["detected_binaries"].items()
+        )
+        lines = [
+            f"Configured harness: {configured}",
+            f"Effective harness: {effective}",
+            f"Detected binaries: {binaries}",
+        ]
+        options = harness_workflow_options(env)
+        attach_mcp, allow_mcp_exec = options["attach_mcp"], options["allow_mcp_exec"]
+    except ValueError as error:
+        lines = [redact(str(error), credentials)]
+    return (
+        rows,
+        "<p>" + "<br>".join(map(escape, redact(lines, credentials))) + "</p>",
+        selection,
+        stages,
+        attach_mcp,
+        allow_mcp_exec,
+    )
+
+
+def apply_harness_settings(selected_harness, stages_text, attach_mcp, allow_mcp_exec):
+    """Save only the harness controls, then refresh both settings views."""
+    try:
+        harness = normalize_harness_name(selected_harness)
+        stages = parse_stage_selection(stages_text)
+        pipeline_stages(REFERENCE_IDEA_MODE, stages)
+        updates = {
+            "AGENT_HARNESS": harness,
+            "HARNESS_ATTACH_MCP": str(bool(attach_mcp)).lower(),
+            "HARNESS_MCP_ALLOW_EXEC": str(bool(allow_mcp_exec)).lower(),
+        }
+        if stages:
+            updates["HARNESS_STAGES"] = ",".join(stages)
+        with ENV_LOCK:
+            removals = (
+                ["HARNESS_STAGES"]
+                if not stages and "HARNESS_STAGES" in _file_settings()
+                else []
+            )
+            _write_env_changes(updates, removals)
+        status = _status_html(
+            "Harness settings saved to .env. Shell variables take precedence.",
+            "success",
+        )
+    except ValueError as error:
+        status = _status_html(f"Could not save harness settings. {error}", "error")
+    except OSError:
+        return (
+            _status_html("Could not write .env.", "error"),
+            *[gr.skip() for _ in range(8)],
+        )
+    return status, *refresh_harness_status(), *refresh_env_table()
+
+
+def _safe_directory(path):
+    """Resolve a settings path to a directory below the filesystem root."""
+    try:
+        path = (LAUNCH_DIR / Path(path).expanduser()).resolve()
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError("The selected directory path could not be resolved.") from None
+    if any(root.is_relative_to(path) for root in (Path.home().resolve(), PROJECT_DIR)):
+        raise ValueError(
+            "Choose a dedicated directory instead of a filesystem, home, or project root."
+        )
+    if path.exists() and not path.is_dir():
+        raise ValueError("The selected path must be a directory.")
+    return path
+
+
+def _resolve_checkpoint_dir(checkpoint_dir_text: str | None = None) -> Path:
+    value = (checkpoint_dir_text or "").strip() or get_env_var_value(
+        "CHECKPOINT_DIR"
+    ).strip()
+    return _safe_directory(value or PROJECT_DIR / "checkpoints")
+
+
+def _checkpoint_run_id(run_id):
+    run_id = (run_id or "").strip()
+    if not run_id:
+        raise ValueError("Enter a checkpoint run ID.")
+    validate_run_id(run_id)
+    return run_id
+
+
+def _checkpoint_store(directory, credentials):
+    return CheckpointStore(directory, create=False, credentials=credentials)
+
+
+def refresh_checkpoints_table(checkpoint_dir_text: str | None = None):
+    credentials = None
+    try:
+        credentials = _credentials(_effective_env())
+        directory = _resolve_checkpoint_dir(checkpoint_dir_text)
+        database = directory / CheckpointStore.DB_FILENAME
+        runs = []
+        try:
+            database.lstat()
+            runs = _checkpoint_store(directory, credentials).list_runs()
+        except (FileNotFoundError, CheckpointNotFoundError):
+            pass
+        rows = [
+            [
+                run["run_id"],
+                run["status"],
+                run["harness"],
+                f"{run['category']} / {run['instance_id']}",
+                f"{run['completed_stages']}/{run['total_stages']}",
+                (run["usage"] or {}).get("total_tokens", 0),
+                run["updated_at"],
+            ]
+            for run in runs
+        ]
+        message = (
+            f"Found {len(rows)} saved checkpoint(s) in"
+            if rows
+            else "No saved checkpoints found in"
+        )
+        return redact(rows, credentials), _status_html(
+            redact(f"{message} {directory}.", credentials), "success"
+        )
+    except (CheckpointError, OSError, ValueError) as error:
+        return [], _status_html(redact(str(error), credentials), "error")
+
+
+def _checkpoint_markdown(value, credentials):
+    text = " ".join(redact(str(value), credentials).splitlines())
+    return re.sub(r"([\\\x60*_\[\]~|])", r"\\\1", escape(text, quote=False))
+
+
+def inspect_checkpoint_run(run_id: str, checkpoint_dir_text: str | None = None):
+    credentials = None
+    try:
+        run_id = _checkpoint_run_id(run_id)
+        credentials = _credentials(_effective_env())
+        directory = _resolve_checkpoint_dir(checkpoint_dir_text)
+        run = _checkpoint_store(directory, credentials).get_run(run_id)
+    except (CheckpointError, OSError, ValueError) as error:
+        return f"**Could not inspect checkpoint.** {_checkpoint_markdown(error, credentials)}"
+
+    completed = [
+        stage["stage"]
+        for stage in run["stages"]
+        if stage["status"] == "completed" and stage["exit_code"] == 0
+    ]
+    remaining = [
+        stage
+        for stage in (run["request"].get("stages") or ())
+        if stage not in completed
+    ]
+    fields = {
+        "Status": run["status"],
+        "Harness": run["harness"],
+        "Mode": run["mode"],
+        "Target": f"{run['category']} / {run['instance_id']}",
+        "Completed stages": ", ".join(completed) or "None",
+        "Remaining stages": ", ".join(remaining) or "None",
+        "Saved requests": run["request_count"],
+    }
+    if run["usage"]:
+        fields["Usage"] = format_usage_status(
+            {**TokenBudgetTracker().snapshot(), **run["usage"]}
+        )
+    if error := run["metadata"].get("error"):
+        fields["Last error"] = error
+    lines = [f"### Checkpoint {_checkpoint_markdown(run_id, credentials)}", ""]
+    lines.extend(
+        f"- **{label}** {_checkpoint_markdown(value, credentials)}"
+        for label, value in fields.items()
+    )
+    if run["stages"]:
+        lines.extend(("", "#### Stage files and artifacts", ""))
+        for stage in run["stages"]:
+            files = [stage["output_file"], *stage["artifacts"]]
+            detail = ", ".join(filter(None, files)) or "No files recorded"
+            lines.append(
+                f"- **{_checkpoint_markdown(stage['stage'], credentials)}** {_checkpoint_markdown(detail, credentials)}"
+            )
+    return "\n".join(lines)
+
+
+def delete_checkpoint_run(run_id: str, checkpoint_dir_text: str | None = None):
+    credentials = None
+    try:
+        run_id = _checkpoint_run_id(run_id)
+        credentials = _credentials(_effective_env())
+        directory = _resolve_checkpoint_dir(checkpoint_dir_text)
+        _checkpoint_store(directory, credentials).delete_run(run_id)
+        status = _status_html(
+            redact(f"Deleted checkpoint {run_id}.", credentials), "success"
+        )
+    except (CheckpointError, OSError, ValueError) as error:
+        status = _status_html(redact(str(error), credentials), "error")
+    rows, _ = refresh_checkpoints_table(checkpoint_dir_text)
+    return rows, status
+
+
 def _existing_file(path, message):
     if path is None or not Path(path).is_file():
         raise gr.Error(message)
@@ -339,27 +639,36 @@ def return_paper_log_file():
 
 
 def return_paper_file():
+    message = "Paper PDF not found. Generate a paper for the selected category and instance first."
     try:
-        args = get_paper_selection(
-            {key: value for key, (value, _) in load_env_vars().items()}
-        )
-    except ValueError as error:
-        raise gr.Error(str(error)) from None
-    relative = (
-        Path(args.research_field)
-        / "target_sections"
-        / args.instance_id.lower()
-        / "iclr2025_conference.pdf"
-    )
-    for base in (PROJECT_DIR, PROJECT_DIR / "paper_agent"):
-        path = base / relative
-        if path.is_file() and path.resolve().is_relative_to(
-            base / relative.parts[0] / "target_sections"
-        ):
-            return str(path.resolve())
-    raise gr.Error(
-        "Paper PDF not found. Generate a paper for the selected category and instance first."
-    )
+        env = _effective_env()
+        latest = global_state.LAST_PAPER_PDF
+        if latest:
+            candidates = [Path(latest)]
+        elif global_state.PAPER_FALLBACK_AVAILABLE:
+            args = get_paper_selection(env)
+            candidates = [
+                root / args.instance_id.lower() / "iclr2025_conference.pdf"
+                for root in _legacy_paper_roots(args.research_field)
+            ]
+        else:
+            candidates = []
+        for path in candidates:
+            resolved = path.resolve()
+            if (
+                path.suffix.lower() == ".pdf"
+                and resolved.suffix.lower() == ".pdf"
+                and not _is_dotenv_path(path)
+                and not _is_dotenv_path(resolved)
+                and any(
+                    resolved.is_relative_to(root) for root in _paper_output_roots(env)
+                )
+                and resolved.is_file()
+            ):
+                return str(resolved)
+    except (OSError, ValueError, RuntimeError):
+        raise gr.Error(message) from None
+    raise gr.Error(message)
 
 
 def _log_message(title, lines):
@@ -389,6 +698,12 @@ def _log_message(title, lines):
     return None
 
 
+def _harness_log_line(line):
+    if match := HARNESS_LOG.fullmatch(line):
+        return f"**[{match[1]}]** {match[2]}"
+    return None
+
+
 def parse_logs_incrementally(lines, messages, *, final=False):
     """Return complete log entries and the number of lines that can be consumed."""
     messages = list(messages)
@@ -407,10 +722,8 @@ def parse_logs_incrementally(lines, messages, *, final=False):
             section_start, title = index, match[1]
             consumed = index
         elif title is None:
-            if match := HARNESS_LOG.fullmatch(stripped):
-                messages.append(
-                    {"role": "assistant", "content": f"**[{match[1]}]** {match[2]}"}
-                )
+            if content := _harness_log_line(stripped):
+                messages.append({"role": "assistant", "content": content})
             consumed = index + 1
     if final:
         if (
@@ -440,7 +753,8 @@ def get_latest_logs(state, offset, *, path, mode, final=False):
     if mode == PAPER_MODE:
         messages, count = list(state), len(lines)
         if lines:
-            messages.append({"role": "assistant", "content": "\n\n".join(lines)})
+            content = "\n\n".join(_harness_log_line(line) or line for line in lines)
+            messages.append({"role": "assistant", "content": content})
     else:
         messages, count = parse_logs_incrementally(lines, state, final=final)
     return messages, offset + sum(map(len, raw[:count]))
@@ -466,29 +780,24 @@ def validate_input(question, reference, mode):
 
 
 def _safe_error(error):
-    message = str(error)
     try:
-        settings = load_env_vars()
-    except OSError:
+        return redact(str(error), _credentials(_effective_env()))
+    except (OSError, ValueError):
         return "The run failed and its settings could not be read."
-    secrets = {
-        value for key, (value, _) in settings.items() if value and is_credential(key)
-    }
-    for value in sorted(secrets, key=len, reverse=True):
-        message = message.replace(value, "[redacted]").replace(
-            quote(value, safe=""), "[redacted]"
-        )
-    return message
 
 
 def run_ai_researcher(question, reference, module_name, *, log_path=None):
     mode = normalize_mode(module_name)
     if error := validate_input(question, reference, mode):
         return error, "", f"❌ Error: {error}"
+    return _run_workflow(
+        question, (reference or "").strip() or None, mode, log_path=log_path
+    )
+
+
+def _run_workflow(question, reference, mode, **options):
     try:
-        answer = main_ai_researcher(
-            question, (reference or "").strip() or None, mode, log_path=log_path
-        )
+        answer = main_ai_researcher(question, reference, mode, **options)
     except BudgetExceededError as error:
         message = _safe_error(error)
         return message, format_usage_status(error.snapshot), f"❌ Error: {message}"
@@ -528,45 +837,99 @@ def _new_run_log(mode):
 def process_with_live_logs(question, reference, module_name):
     """Stream one run's conversation and usage to the browser."""
     mode = normalize_mode(module_name)
+    if error := validate_input(question, reference, mode):
+        yield _status_html(f"❌ Error: {error}", "error"), []
+        return
+    yield from _stream_workflow(
+        lambda: (mode, partial(run_ai_researcher, question, reference, mode))
+    )
+
+
+def _prepare_checkpoint_resume(run_id, checkpoint_dir_text):
+    run_id = _checkpoint_run_id(run_id)
+    env = _effective_env()
+    directory = _resolve_checkpoint_dir(checkpoint_dir_text)
+    saved = _checkpoint_store(directory, _credentials(env)).get_run(run_id)
+    request = saved["request"]
+    mode = normalize_mode(RUN_MODES.get(saved["mode"].lower(), saved["mode"]))
+    if mode not in (DETAILED_IDEA_MODE, REFERENCE_IDEA_MODE):
+        raise ValueError("The checkpoint does not contain a supported research mode.")
+    run = partial(
+        _run_workflow,
+        request["idea"],
+        request["references"],
+        mode,
+        saved_request=request,
+        env_overrides=checkpoint_resume_overrides(saved, directory, env),
+    )
+    return mode, run
+
+
+def resume_checkpoint_with_live_logs(
+    run_id: str, checkpoint_dir_text: str | None = None
+):
+    """Resume a saved research run with the same streaming output as Run."""
+    yield from _stream_workflow(
+        partial(_prepare_checkpoint_resume, run_id, checkpoint_dir_text)
+    )
+
+
+def _stream_workflow(prepare):
     messages, offset = [], 0
 
-    def update(status, indicator):
-        return (
-            f"<span class='status-indicator status-{indicator}'></span> {escape(status)}",
-            messages,
-        )
-
-    if error := validate_input(question, reference, mode):
-        yield update(f"❌ Error: {error}", "error")
-        return
     if not RUN_BUTTON_LOCK.acquire(blocking=False):
-        yield update("❌ Error: Another research run is already in progress.", "error")
+        yield (
+            _status_html(
+                "❌ Error: Another research run is already in progress.", "error"
+            ),
+            [],
+        )
         return
 
     results = queue.Queue()
 
     def run():
         try:
-            result = run_ai_researcher(question, reference, mode, log_path=path)
+            result = runner(log_path=path)
         except Exception:
             result = None, "", "❌ Error: The research worker exited without a result."
         finally:
             RUN_BUTTON_LOCK.release()
         results.put(result)
 
+    started = False
     try:
-        path = _new_run_log(mode)
-        worker = threading.Thread(target=run, daemon=True)
-        worker.start()
-    except (OSError, RuntimeError):
-        RUN_BUTTON_LOCK.release()
-        yield update("❌ Error: Could not start the run or create its log.", "error")
+        credentials = _credentials(_effective_env())
+        mode, runner = prepare()
+        try:
+            path = _new_run_log(mode)
+            worker = threading.Thread(target=run, daemon=True)
+            worker.start()
+            started = True
+        except (OSError, RuntimeError):
+            raise ValueError("Could not start the run or create its log.") from None
+    except (CheckpointError, KeyError, OSError, ValueError) as error:
+        message = (
+            "The checkpoint is missing required settings."
+            if isinstance(error, KeyError)
+            else _safe_error(error)
+        )
+    finally:
+        if not started:
+            RUN_BUTTON_LOCK.release()
+    if not started:
+        yield _status_html(f"❌ Error: {message}", "error"), []
         return
+
+    def update(status, indicator):
+        return _status_html(redact(status, credentials), indicator), redact(
+            messages, credentials
+        )
 
     yield update("Processing...", "running")
     while True:
         try:
-            answer, usage, status = results.get(timeout=1)
+            answer, usage, status = results.get(timeout=LOG_POLL_SECONDS)
         except queue.Empty:
             if not worker.is_alive() and results.empty():
                 yield update(
@@ -589,7 +952,12 @@ def process_with_live_logs(question, reference, module_name):
             messages, offset, path=path, mode=mode, final=True
         )
         indicator = "error" if status.startswith("❌") else "success"
-        if indicator == "success" and mode != PAPER_MODE and isinstance(answer, str) and answer:
+        if (
+            indicator == "success"
+            and mode != PAPER_MODE
+            and isinstance(answer, str)
+            and answer
+        ):
             messages.append({"role": "assistant", "content": answer})
         yield update(f"{status} | {usage}" if usage else status, indicator)
         return
@@ -676,7 +1044,96 @@ def create_ui():
                             refresh_button = gr.Button("Refresh List")
                         env_status = gr.HTML(**html_options)
 
+                    with gr.Tab("Harnesses & Checkpoints"):
+                        harness_status = gr.HTML(**html_options)
+                        harness_table = gr.Dataframe(
+                            headers=HARNESS_HEADERS,
+                            datatype="str",
+                            interactive=False,
+                            label="Harness availability",
+                        )
+                        with gr.Row():
+                            harness = gr.Dropdown(
+                                [*get_default_registry().list_names(), AUTO_HARNESS],
+                                label="Harness",
+                                interactive=True,
+                            )
+                            stages = gr.Textbox(
+                                label="Stages",
+                                info="Comma-separated. Leave blank for the full workflow.",
+                                placeholder="survey, idea, plan, implement, analyze",
+                            )
+                        with gr.Row():
+                            attach_mcp = gr.Checkbox(
+                                value=True, label="Attach scientific MCP tools"
+                            )
+                            allow_mcp_exec = gr.Checkbox(
+                                label="Allow MCP host command execution"
+                            )
+                        with gr.Row():
+                            apply_harness = gr.Button(
+                                "Save Harness Settings", variant="primary"
+                            )
+                            refresh_harness = gr.Button("Refresh Harnesses")
+                        harness_save_status = gr.HTML(**html_options)
+
+                        checkpoint_dir = gr.Textbox(
+                            label="Checkpoint directory",
+                            placeholder="CHECKPOINT_DIR or checkpoints",
+                        )
+                        checkpoint_status = gr.HTML(**html_options)
+                        checkpoint_table = gr.Dataframe(
+                            headers=CHECKPOINT_HEADERS,
+                            datatype="str",
+                            interactive=False,
+                            label="Saved checkpoints",
+                        )
+                        run_id = gr.Textbox(label="Run ID")
+                        with gr.Row():
+                            refresh_checkpoints = gr.Button("Refresh Checkpoints")
+                            inspect_checkpoint = gr.Button("Inspect")
+                            resume_checkpoint = gr.Button("Resume", variant="primary")
+                            delete_checkpoint = gr.Button(
+                                "Delete Checkpoint", variant="stop"
+                            )
+                        checkpoint_details = gr.Markdown()
+
         app.load(refresh_env_table, outputs=[env_table, original], queue=False)
+        harness_inputs = [harness, stages, attach_mcp, allow_mcp_exec]
+        harness_outputs = [harness_table, harness_status, *harness_inputs]
+        checkpoint_inputs = [run_id, checkpoint_dir]
+        checkpoint_outputs = [checkpoint_table, checkpoint_status]
+        app.load(
+            refresh_harness_status, outputs=harness_outputs, queue=False, api_name=False
+        )
+        app.load(
+            refresh_checkpoints_table,
+            checkpoint_dir,
+            checkpoint_outputs,
+            queue=False,
+            api_name=False,
+        )
+        refresh_harness.click(
+            refresh_harness_status, outputs=harness_outputs, queue=False
+        )
+        apply_harness.click(
+            apply_harness_settings,
+            harness_inputs,
+            [harness_save_status, *harness_outputs, env_table, original],
+            queue=False,
+        )
+        refresh_checkpoints.click(
+            refresh_checkpoints_table, checkpoint_dir, checkpoint_outputs, queue=False
+        )
+        inspect_checkpoint.click(
+            inspect_checkpoint_run, checkpoint_inputs, checkpoint_details, queue=False
+        )
+        delete_checkpoint.click(
+            delete_checkpoint_run, checkpoint_inputs, checkpoint_outputs, queue=False
+        )
+        resume_checkpoint.click(
+            resume_checkpoint_with_live_logs, checkpoint_inputs, [status, chat]
+        )
         refresh_button.click(
             refresh_env_table, outputs=[env_table, original], queue=False
         )
@@ -700,7 +1157,14 @@ def create_ui():
     return app.queue()
 
 
-def file_access_paths():
+def _legacy_paper_roots(category):
+    return [
+        base / category / "target_sections"
+        for base in (PROJECT_DIR, PROJECT_DIR / "paper_agent")
+    ]
+
+
+def _paper_output_roots(env):
     roots = (PROJECT_DIR / "benchmark" / "final", PROJECT_DIR / "paper_agent")
     categories = {
         path.name
@@ -709,14 +1173,68 @@ def file_access_paths():
         for path in root.iterdir()
         if path.is_dir() and not path.name.startswith((".", "_"))
     }
-    allowed = [str(LOG_DIR)]
+    try:
+        categories.add(get_paper_selection(env).research_field)
+    except ValueError:
+        pass
+    paths = [PROJECT_DIR / "research_agent" / "workplace_paper"]
     for category in sorted(categories):
-        allowed.extend(
-            str(base / category / "target_sections")
-            for base in (PROJECT_DIR, PROJECT_DIR / "paper_agent")
-        )
+        paths.extend(_legacy_paper_roots(category))
+    # Keep standard output roots inside the checkout even if a directory is a symlink.
+    paths = [path for path in paths if path.resolve() == path]
+    for setting in ("LOCAL_ROOT", "PAPER_OUTPUT_DIR", "PAPER_WORKSPACE"):
+        if value := env.get(setting, "").strip():
+            try:
+                path = _safe_directory(value)
+                if setting == "PAPER_WORKSPACE":
+                    path = path / "paper"
+                if path.resolve() == path:
+                    paths.append(path)
+            except (OSError, ValueError, RuntimeError):
+                continue
+    return paths
+
+
+def file_access_paths():
+    allowed = [str(LOG_DIR), *map(str, _paper_output_roots(_effective_env()))]
     blocked = [str(ENV_FILE), str(PROJECT_DIR / "paper_agent" / ".env")]
-    return allowed, blocked
+    return list(dict.fromkeys(allowed)), blocked
+
+
+def _is_dotenv_path(path):
+    return any(
+        part.lower() == ".env" or part.lower().startswith(".env.")
+        for part in path.parts
+    )
+
+
+class _BlockDotenvDownloads:
+    """Block dotenv files created after launch, including symlink aliases."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and (
+            match := re.search(r"/file[=/](.+)$", scope["path"])
+        ):
+            from starlette.responses import Response
+
+            path = Path(match[1])
+            try:
+                blocked = _is_dotenv_path(path) or _is_dotenv_path(path.resolve())
+            except (OSError, ValueError, RuntimeError):
+                blocked = True
+            if blocked:
+                await Response(status_code=403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def _download_app_options():
+    from starlette.middleware import Middleware
+
+    return {"middleware": [Middleware(_BlockDotenvDownloads)]}
 
 
 def main():
@@ -735,6 +1253,7 @@ def main():
         share=False,
         allowed_paths=allowed,
         blocked_paths=blocked,
+        app_kwargs=_download_app_options(),
         show_error=True,
         favicon_path=str(LOGO),
     )

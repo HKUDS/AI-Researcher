@@ -167,6 +167,52 @@ def checkpoint_options(env: Mapping[str, str]) -> dict[str, Any]:
     return {"checkpoint_dir": path, "run_id": run_id, "resume": resume}
 
 
+def checkpoint_resume_overrides(
+    saved: Mapping[str, Any],
+    directory: Path,
+    env: Mapping[str, str],
+) -> dict[str, str]:
+    """Restore the saved workflow settings while honoring current budget overrides."""
+    request = saved["request"]
+    overrides = {
+        "CATEGORY": saved["category"],
+        "INSTANCE_ID": saved["instance_id"],
+        "AGENT_HARNESS": saved["harness"],
+        "TASK_LEVEL": request["task_level"],
+        "EXECUTION_MODE": request["execution_mode"],
+        "CHECKPOINT_DIR": str(directory),
+        "CHECKPOINT_RUN_ID": saved["run_id"],
+        "RESUME_RUN": "true",
+    }
+    if saved["harness"] == "builtin":
+        settings = request["builtin_settings"]
+        for key in (
+            "COMPLETION_MODEL",
+            "CHEEP_MODEL",
+            "LLM_PROVIDER",
+            "SEARCH_PROVIDER",
+            "WORKPLACE_NAME",
+            "CONTAINER_NAME",
+            "CACHE_PATH",
+            "PORT",
+            "MAX_ITER_TIMES",
+        ):
+            overrides[key] = str(settings[key])
+    else:
+        overrides.update(
+            HARNESS_MODEL=request["harness_model"] or "",
+            LLM_PROVIDER=request["harness_provider"] or "",
+        )
+    if saved["usage"] is not None:
+        for field, setting in (
+            ("max_tokens", "MAX_TOKENS_BUDGET"),
+            ("max_cost_usd", "MAX_COST_USD"),
+        ):
+            if setting not in env:
+                overrides[setting] = str(saved["usage"].get(field) or 0)
+    return overrides
+
+
 def atomic_write_text(path: Path, content: str) -> None:
     """Replace a UTF-8 file with a fully written copy in the same directory."""
     temporary = path.with_name(f".{path.name}.{os.urandom(8).hex()}.tmp")
@@ -233,6 +279,8 @@ def _enable_wal(connection: sqlite3.Connection) -> None:
 class CheckpointStore:
     """Store checkpoints in a private SQLite database, with one writer per run."""
 
+    DB_FILENAME = "checkpoints.sqlite3"
+
     def __init__(
         self,
         checkpoint_dir: str | Path,
@@ -241,7 +289,7 @@ class CheckpointStore:
         create: bool = True,
     ) -> None:
         self.directory = Path(checkpoint_dir).expanduser().absolute()
-        self.path = self.directory / "checkpoints.sqlite3"
+        self.path = self.directory / self.DB_FILENAME
         self.credentials = credentials or credential_pattern(os.environ)
         if create:
             self.directory.mkdir(parents=True, mode=0o700, exist_ok=True)

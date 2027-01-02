@@ -7,7 +7,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import mkdtemp
 
-from dotenv import dotenv_values
+from dotenv.main import DotEnv
 
 import global_state
 from research_agent.checkpoints import (
@@ -105,18 +105,25 @@ def get_paper_selection(env):
 
 
 @contextmanager
-def _run_environment():
+def _run_environment(overrides=None):
     settings = {
         key: value
-        for key, value in dotenv_values(ENV_FILE).items()
+        for key, value in DotEnv(ENV_FILE, override=False, encoding="utf-8")
+        .dict()
+        .items()
         if value is not None and key not in os.environ
     }
+    settings.update(overrides or {})
+    previous = {key: os.environ.get(key) for key in settings}
     try:
         os.environ.update(settings)
         yield
     finally:
-        for key in settings:
-            os.environ.pop(key, None)
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 @contextmanager
@@ -149,7 +156,15 @@ def _get_env_int(name, default):
         ) from error
 
 
-def main_ai_researcher(input, reference, mode, *, log_path=None, saved_request=None):
+def main_ai_researcher(
+    input,
+    reference,
+    mode,
+    *,
+    log_path=None,
+    saved_request=None,
+    env_overrides=None,
+):
     if not global_state.RUN_LOCK.acquire(blocking=False):
         raise RuntimeError("Another research run is already in progress.")
 
@@ -161,10 +176,17 @@ def main_ai_researcher(input, reference, mode, *, log_path=None, saved_request=N
     try:
         previous_dir = Path.cwd()
         mode = normalize_mode(mode)
-        with _run_environment():
+        if mode == PAPER_MODE:
+            global_state.LAST_PAPER_PDF = None
+            # A failed attempt may leave an older PDF in the legacy output directory.
+            global_state.PAPER_FALLBACK_AVAILABLE = False
+        with _run_environment(env_overrides):
             tracker = TokenBudgetTracker.from_env()
             with track_usage_run(tracker):
-                return _run_mode(input, reference, mode, log_path, saved_request)
+                result = _run_mode(input, reference, mode, log_path, saved_request)
+        if mode == PAPER_MODE:
+            global_state.PAPER_FALLBACK_AVAILABLE = True
+        return result
     finally:
         try:
             if previous_dir is not None:
